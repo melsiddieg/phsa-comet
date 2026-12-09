@@ -2,20 +2,86 @@
 
 Everything needed to pick this project up on another machine. Read this first.
 
-## TL;DR of where things stand
+## TL;DR of where things stand (December 2026)
 
-- **Two apps in this repo.** `public/` is the **legacy** procedural-PHP app
-  (still runnable, port 8080). `modern/` is the **rebuild** — Laravel 12 +
-  PostgreSQL 16 (port 8081) — which is the app going forward. All new work is in
-  `modern/`.
-- **Rebuild is feature-complete** through milestones **M0–M7** (port + parity)
-  and enhancement phases **P1–P5** (Canadian-mapping power tool). **68 tests
-  passing, Larastan clean.** See the commit log for the per-phase breakdown.
-- **What's blocked on storage (why we're moving machines):** the app has only
-  been exercised against a tiny **9-concept dev fixture**. Concept search,
-  the OMOP-domain view, the auto-mapper, and the impact report only become
-  meaningful once a **full Athena vocabulary** (multi-GB) is loaded. That's the
-  first task on the new machine.
+- **Two apps in this repo.** `public/` is the **legacy** procedural-PHP app.
+  `modern/` is the **rebuild** (Laravel 12 + PostgreSQL 16) and the app going
+  forward. All new work is in `modern/`.
+- **Production is live** at `https://comet.phsa.ca` on a PHSA Ubuntu server
+  (`/opt/comet`), built from `modern/docker/production/` (Debian image, Caddy
+  with the PHSA certificate, local accounts). The server runs branch
+  `try/debian-base`; `main` still has the Alpine image that cannot build on the
+  PHSA network — merge `try/debian-base` into `main`.
+- **The production database is empty**: no Cerner areas, no terms, no
+  vocabulary. Next: legacy import, full Athena load, auto-map, backups, Entra.
+  The ordered list is chapter 3 of `modern/docs/COMET-admin-guide.pdf`.
+- **93 tests pass, Larastan clean.**
+- **Guides:** `modern/docs/COMET-admin-guide.pdf`,
+  `modern/docs/COMET-user-guide.pdf` (LaTeX sources in `modern/docs/guides/`).
+- **Not yet tested end to end:** the production image with `pdo_mysql`, the
+  legacy import through `compose.legacy.yaml`, and a **full Athena vocabulary
+  load**. That is the job of the Linux test box — see the next section.
+
+## Testing on a Linux box (current task)
+
+Goal: run the **production stack** exactly as the server does, then do the
+first-data steps the admin guide describes, with a full vocabulary.
+
+Needs: Docker Engine + Compose v2.20+, git, and **at least 80 GB free** on the
+disk that holds `/var/lib/docker` (full vocabulary + indexes + CSVs + dumps).
+
+```bash
+# 0. Code (from the machine that has the work pushed)
+git clone git@github.com:melsiddieg/phsa-comet.git commet && cd commet
+git checkout try/debian-base
+
+# 1. Data from the old machine (git-ignored) — copy with scp/rsync:
+#    db/init/shaye067_phsa_db1.sql   45 MB legacy dump (for the legacy import)
+#    public/mr_data/*.txt            7.5 MB Cerner extracts (for the Import screen)
+mkdir -p secrets vocab_data && openssl rand -hex 24 > secrets/pg_app_pw.txt && chmod 600 secrets/*
+
+# 2. Settings
+cd modern
+cp docker/production/.env.production.example .env.production
+#   APP_KEY=   <- docker run --rm php:8.4-cli php -r 'echo "base64:".base64_encode(random_bytes(32)),"\n";'
+#   APP_URL=http://localhost:8080
+#   HTTP_PORT=127.0.0.1:8080     (reach it from your laptop with: ssh -L 8080:localhost:8080 <box>)
+#   COMET_OVERLAY=none           (no Caddy/TLS on a test box)
+#   AUTH_LOCAL_LOGIN=1
+#   LEGACY_DB_PASSWORD=<random>  and  LEGACY_DUMP=../../../db/init/shaye067_phsa_db1.sql
+sudo ln -sf "$PWD/docker/production/comet" /usr/local/bin/comet
+comet build && comet up -d && comet ps
+
+# 3. Sign in at http://localhost:8080 as admin@comet.local / change-me-now
+#    (forced password change)
+
+# 4. Legacy import (admin guide ch. 5)
+docker compose -f docker/production/compose.legacy.yaml --env-file .env.production up -d
+docker compose -f docker/production/compose.legacy.yaml --env-file .env.production logs -f   # wait: "ready for connections" after 01-legacy.sql
+comet exec app php artisan comet:migrate-legacy
+comet exec app php artisan comet:verify-parity      # expect 0 / 0
+
+# 5. Full vocabulary (admin guide ch. 6). Download the Athena zip on the box
+#    (Athena emails a link; curl -L -o athena.zip '<link>'), then:
+unzip athena.zip -d ../vocab_data/athena_full
+comet exec app php artisan comet:load-vocab /vocab_data/athena_full --by="test"
+comet exec app php artisan comet:vocab-status --search="essential hypertension"
+comet exec app php artisan comet:auto-map --all && comet logs -f queue
+```
+
+What to check after step 5:
+
+- Load time and disk use (`df -h`, `docker system df`) — record them for the
+  admin guide's sizing section.
+- Concept search quality on real terms (English, typo, French synonym).
+- **Impact** shows real deprecations, not thousands of "missing" (many
+  "missing" = a vocabulary was left out of the download).
+- **OMOP Domains** is populated; **Mapping mode** shows sensible candidates.
+- The **Import** screen sees `public/mr_data/*.txt`; run one import.
+- Create a release and download its STCM.
+- Run the test suite with the **dev** stack (the production image has no dev
+  dependencies): `cd modern && docker compose up -d && docker compose exec app php artisan test`.
+  Note the dev stack's own ports (8081) and container names (`comet_modern_*`).
 
 ## Data you must bring (all git-ignored — NOT in the clone)
 
@@ -159,10 +225,8 @@ Then Mapping Mode opens with instant ranked candidates.
 2. **Turn on Entra SSO:** register the app in the tenant, fill `ENTRA_*` in
    `modern/.env`, set `AUTH_LOCAL_LOGIN=0`, change `BREAK_GLASS_PASSWORD`, and
    rotate the seeded break-glass password.
-3. **Production compose overlay:** pinned image digests, no bind mounts (bake
-   code into the image), `display_errors=Off`, TLS termination in front of
-   nginx, `restart: always`, healthchecks; nightly `pg_dump` backups with a
-   tested restore.
+3. ~~Production compose stack~~ — done (`modern/docker/production/`). Still
+   to do on the server: nightly `pg_dump` in cron and a tested restore.
 4. **CI gap:** the GitHub Actions workflow runs tests on **SQLite**, so the
    Postgres-only search paths (`f_unaccent`, tsvector, `pg_trgm`) aren't
    exercised in CI. Add a Postgres service to the workflow and a
@@ -192,7 +256,7 @@ Then Mapping Mode opens with instant ranked candidates.
 ## Test & verify (any machine)
 
 ```bash
-podman exec comet_modern_app php artisan test                       # 68 tests
+podman exec comet_modern_app php artisan test                       # 93 tests
 podman exec comet_modern_app vendor/bin/phpstan analyse --memory-limit=1G
 podman exec comet_modern_app php artisan comet:verify-parity        # vs legacy (if loaded)
 ```

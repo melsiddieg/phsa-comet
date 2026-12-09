@@ -14,6 +14,8 @@ versioning, custom 2-billion concepts).
 - **Deploying to a server → [`docker/production/README.md`](docker/production/README.md)** —
   Docker Compose, TLS, backups, upgrades. Start there for anything production-bound.
 - **Local dev / resuming on a new machine → [`../RESUME.md`](../RESUME.md).**
+- **Administrator guide (PDF)** — setup, vocabularies, users, operations, backups → [`docs/COMET-admin-guide.pdf`](docs/COMET-admin-guide.pdf)
+- **User guide (PDF)** — mappers, reviewers, importers → [`docs/COMET-user-guide.pdf`](docs/COMET-user-guide.pdf)
 - Vocabulary loading & Canadian extensions → [`docs/vocab-refresh.md`](docs/vocab-refresh.md)
 - Signing in, local team accounts, changing passwords → [`docs/local-accounts.md`](docs/local-accounts.md)
 - Mapper workflow → [`docs/mapper-guide.md`](docs/mapper-guide.md)
