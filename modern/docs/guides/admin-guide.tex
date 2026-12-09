@@ -168,7 +168,7 @@ to a working mapping service. Do them in this order.
 \toprule
 \thead{\#} & \thead{Step} & \thead{Why} & \thead{Chapter} \\
 \midrule
-1 & Run the server from \code{main} & The server runs branch \code{try/debian-base}. \code{main} still has the old Alpine image, which cannot build on the PHSA network. & \ref{ch:ops} \\
+1 & Run the server from \code{main} & The server was set up from branch \code{try/debian-base}. That branch is now merged into \code{main}, which is the branch to deploy from. & \ref{ch:ops} \\
 2 & Secure the admin account & The break-glass admin starts with a known password. & \ref{ch:users} \\
 3 & Import the legacy data & Cerner areas only come from the legacy database. Nothing can be mapped before this. & \ref{ch:legacy} \\
 4 & Load the full Athena vocabulary & Without it, concept search finds nothing and every existing map looks invalid. & \ref{ch:vocab} \\
@@ -184,7 +184,7 @@ to a working mapping service. Do them in this order.
 \section{Checklist}
 
 \begin{itemize}[label=\todo]
-  \item \code{main} contains the Debian image; the server is on \code{main}.
+  \item The server runs branch \code{main}.
   \item Break-glass admin password changed and stored in the PHSA password manager.
   \item Legacy data imported; \code{comet:verify-parity} shows 0 differences.
   \item Athena vocabulary loaded; \code{comet:vocab-status} shows the release.
@@ -231,17 +231,10 @@ df -h /var/lib/docker                   # free disk for the database
 
 \section{Move the server to \code{main}}
 
-The server was set up from the branch \code{try/debian-base}. It contains the
-Debian-based image and every production fix since. Merge it into \code{main}
-once, from a development machine:
-
-\begin{shell}
-git checkout main
-git merge --ff-only try/debian-base
-git push
-\end{shell}
-
-Then switch the server:
+The server was set up from the branch \code{try/debian-base}, which had the
+Debian-based image and the production fixes. That branch is now merged into
+\code{main}, and \code{main} is the branch to deploy from. Switch the server
+once:
 
 \begin{shell}
 cd /opt/comet
@@ -1096,7 +1089,7 @@ Setting changed but no effect & The app caches settings at start. Run \code{come
 \code{queue} container down & Imports and auto-map are queued but never run. Check \code{comet ps}. \\
 Certificate expiry & ACME is blocked, so nothing renews it. Track the date. \\
 Entra secret expiry & Microsoft sign-in stops working. Track the date. \\
-Old Alpine image on \code{main} & Fails to build on the PHSA network (\code{apk} errors). Merge \code{try/debian-base}. \\
+An old Alpine-based checkout & Fails to build on the PHSA network (\code{apk} errors). Deploy from \code{main}, which uses the Debian image. \\
 Building without the proxy & On the PHSA network, builds may need \code{HTTP\_PROXY}/\code{HTTPS\_PROXY} exported first; see the deployment README. \\
 Editing the legacy app after the dump & Those changes are not in COMET. Freeze the legacy app before dumping. \\
 Extract file misnamed & The \ui{Import} screen shows ``no file''. Name it exactly \code{<area name>.txt}. \\

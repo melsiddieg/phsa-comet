@@ -9,9 +9,10 @@ Everything needed to pick this project up on another machine. Read this first.
   forward. All new work is in `modern/`.
 - **Production is live** at `https://comet.phsa.ca` on a PHSA Ubuntu server
   (`/opt/comet`), built from `modern/docker/production/` (Debian image, Caddy
-  with the PHSA certificate, local accounts). The server runs branch
-  `try/debian-base`; `main` still has the Alpine image that cannot build on the
-  PHSA network — merge `try/debian-base` into `main`.
+  with the PHSA certificate, local accounts). **`main` is the branch to deploy
+  from** and uses the Debian image (the Alpine image cannot build on the PHSA
+  network). The server was set up from `try/debian-base`, now merged into
+  `main`; switch it with `git checkout main && git pull`.
 - **The production database is empty**: no Cerner areas, no terms, no
   vocabulary. Next: legacy import, full Athena load, auto-map, backups, Entra.
   The ordered list is chapter 3 of `modern/docs/COMET-admin-guide.pdf`.
@@ -32,8 +33,7 @@ disk that holds `/var/lib/docker` (full vocabulary + indexes + CSVs + dumps).
 
 ```bash
 # 0. Code (from the machine that has the work pushed)
-git clone git@github.com:melsiddieg/phsa-comet.git commet && cd commet
-git checkout try/debian-base
+git clone git@github.com:melsiddieg/phsa-comet.git commet && cd commet   # main
 
 # 1. Data from the old machine (git-ignored) — copy with scp/rsync:
 #    db/init/shaye067_phsa_db1.sql   45 MB legacy dump (for the legacy import)

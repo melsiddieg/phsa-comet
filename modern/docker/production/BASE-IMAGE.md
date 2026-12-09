@@ -1,6 +1,6 @@
 # Base image: Debian vs Alpine
 
-This branch (`try/debian-base`) swaps the production image from Alpine to
+The production image was switched from Alpine to
 **Debian trixie** (`php:8.4.27-cli-trixie` / `php:8.4.27-fpm-trixie`, pinned via `ARG PHP_VERSION`). Behaviour is identical;
 the only reason is **package-mirror reachability**.
 
