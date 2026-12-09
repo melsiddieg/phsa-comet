@@ -2,27 +2,21 @@
 
 Drop `.crt` files here (PEM format) when the network uses **TLS inspection**.
 
-The build appends everything here to the image's CA bundle *before* any `apk`
-call, and sets `SSL_CERT_FILE` to that bundle so apk actually honours it.
-Leaving this directory empty is fine — the build is unchanged.
-
-> **Quicker alternative:** `APK_HTTP=1 comet build` sidesteps TLS for package
-> downloads entirely. That is safe — apk verifies packages against the signing
-> keys in `/etc/apk/keys`, so integrity does not rely on TLS.
-
-> **Why not just append to the bundle?** apk-tools 3 reads the
-> `/etc/ssl/certs` *directory* (hashed certs), not the bundle file. Appending
-> alone has no effect, which is why the Dockerfile also sets `SSL_CERT_FILE`.
+On this (Debian) image the build copies everything here into
+`/usr/local/share/ca-certificates/` and runs `update-ca-certificates`, the
+standard Debian flow — no `SSL_CERT_FILE` gymnastics required. Leaving the
+directory empty is fine; the build is unchanged.
 
 ## Symptom this solves
 
 ```
-WARNING: updating and opening https://dl-cdn.alpinelinux.org/... : TLS: unspecified error
+Certificate verification failed: The certificate is NOT trusted.
+E: Failed to fetch https://deb.debian.org/... 
 ```
 
 `docker pull` works (the daemon uses the **host** trust store, which has the
-corporate root) while `apk` inside a build fails (containers ship their own
-minimal CA bundle, which does not).
+corporate root) while `apt-get` inside a build fails (containers ship their
+own CA bundle, which does not).
 
 ## Getting the certificate
 
@@ -35,7 +29,7 @@ cp /etc/ssl/certs/ca-certificates.crt docker/production/ca-certs/host-bundle.crt
 Or extract just the inspecting proxy's root:
 
 ```bash
-openssl s_client -showcerts -connect dl-cdn.alpinelinux.org:443 </dev/null 2>/dev/null \
+openssl s_client -showcerts -connect deb.debian.org:443 </dev/null 2>/dev/null \
   | awk '/BEGIN CERT/,/END CERT/' > docker/production/ca-certs/corporate-root.crt
 ```
 

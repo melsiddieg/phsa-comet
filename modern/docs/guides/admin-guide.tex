@@ -1,0 +1,1182 @@
+\documentclass[11pt,oneside,openany]{book}
+\usepackage{comet-guide}
+\renewcommand{\guidetitle}{COMET Administrator Guide}
+\hypersetup{pdftitle={COMET Administrator Guide},pdfauthor={PHSA COMET team}}
+
+\begin{document}
+\frontmatter
+\cometcover{Administrator Guide}
+  {Running COMET at PHSA: setup, vocabularies, users, operations and recovery}
+  {For COMET administrators and the system administrators who run the server at \texttt{comet.phsa.ca}.}
+  {Version 1.0 \textbullet\ October 2026\\Applies to the modern COMET (Laravel 12, PostgreSQL 16), production image built from \texttt{modern/docker/production/}.}
+
+\tableofcontents
+
+\mainmatter
+% =====================================================================
+\chapter{About this guide}
+
+COMET maps PHSA's Cerner source terms to standard OMOP concepts. The output
+is a \code{SOURCE\_TO\_CONCEPT\_MAP} (STCM) file that the OMOP ETL uses to turn
+Cerner data into an OMOP Common Data Model (CDM) database.
+
+This guide is for two groups of people:
+
+\begin{itemize}
+  \item \textbf{COMET administrators} manage users and roles, load
+        vocabularies, cut map releases, and keep the maps valid.
+  \item \textbf{System administrators} run the Linux server, the Docker
+        containers, certificates, backups and upgrades.
+\end{itemize}
+
+Often one person does both. Mappers, reviewers and importers should read the
+separate \emph{COMET User Guide}.
+
+\section{Conventions}
+
+\begin{itemize}
+  \item Server commands assume you are logged in to the COMET server and are
+        in the app directory:
+\begin{shell}
+cd /opt/comet/modern
+\end{shell}
+  \item \code{comet} is a small wrapper around \code{docker compose}. It adds
+        the right compose files and the \code{.env.production} file. For
+        example, \code{comet ps} runs:
+\begin{shell}
+docker compose -f docker/production/compose.yaml \
+  -f docker/production/compose.caddy.yaml --env-file .env.production ps
+\end{shell}
+        It is installed at \code{/usr/local/bin/comet}.
+  \item \code{comet exec app php artisan \ldots} runs a COMET command inside the
+        running application container.
+  \item Screen names in the app are shown like this: \ui{Users}, \ui{Review}.
+  \item Roles are shown like this: \role{MAPPER} \role{IMPORTER} \role{REVIEWER} \role{ADMIN}.
+\end{itemize}
+
+\section{Related documents}
+
+All in the repository (\url{https://github.com/melsiddieg/phsa-comet}):
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{File} & \thead{What it covers} \\
+\midrule
+\code{modern/docker/production/README.md} & Full deployment reference: server preparation, TLS, restricted networks, troubleshooting. \\
+\code{modern/docs/vocab-refresh.md} & Vocabulary loading in detail, including Canadian vocabularies. \\
+\code{modern/docs/local-accounts.md} & Local accounts, step by step. \\
+\code{modern/docs/mapper-guide.md}, \code{reviewer-guide.md} & Short role guides. \\
+\code{RESUME.md} & Bringing the project up on a new development machine. \\
+\bottomrule
+\end{tabularx}
+
+% =====================================================================
+\chapter{COMET at a glance}
+
+\section{What COMET does}
+
+Cerner exports a \emph{MappingReport} for each \emph{Cerner area} (for
+example \emph{Diagnosis \& Problem}, \emph{Event}, \emph{Location}). Each row
+is a \emph{source term}: a Cerner code, its description, and how often it is
+used. Mappers pick the standard OMOP concept that each term means. Reviewers
+approve the changes. An administrator freezes the approved maps into a
+\emph{release} and exports it as STCM for the ETL.
+
+\begin{center}
+\begin{tikzpicture}[
+  box/.style={draw=cometbrown,fill=cometcream,rounded corners=2pt,font=\sffamily\small,align=center,minimum height=1.25cm,text width=2.35cm},
+  arr/.style={-{Stealth[length=2.2mm]},thick,color=cometbrown}]
+\node[box] (mr) {Cerner\\MappingReport};
+\node[box,right=0.45cm of mr] (map) {Map terms\\\scriptsize mapper};
+\node[box,right=0.45cm of map] (rev) {Review\\\scriptsize reviewer};
+\node[box,right=0.45cm of rev] (rel) {Release\\\scriptsize admin};
+\node[box,right=0.45cm of rel] (etl) {STCM $\rightarrow$\\OMOP ETL};
+\draw[arr] (mr) -- (map); \draw[arr] (map) -- (rev); \draw[arr] (rev) -- (rel); \draw[arr] (rel) -- (etl);
+\node[box,below=0.7cm of map,fill=white,draw=cometnavy] (voc) {OHDSI Athena\\vocabulary};
+\draw[arr,color=cometnavy] (voc) -- (map);
+\end{tikzpicture}
+\end{center}
+
+\section{How it runs}
+
+COMET runs on one Linux server with Docker Compose. Everything is in
+containers. Only Caddy is reachable from the network.
+
+\begin{center}
+\begin{tikzpicture}[
+  c/.style={draw=cometbrown,fill=cometcream,rounded corners=2pt,font=\sffamily\small,align=center,minimum height=1.1cm,text width=2.7cm},
+  v/.style={draw=softgrey,fill=white,font=\sffamily\scriptsize,align=center,text width=2.6cm,minimum height=0.7cm},
+  arr/.style={-{Stealth[length=2mm]},thick,color=cometbrown}]
+\node[c] (caddy) {\textbf{caddy}\\TLS, ports 80/443};
+\node[c,right=1.0cm of caddy] (app) {\textbf{app}\\nginx + PHP, :8080};
+\node[c,right=1.0cm of app] (db) {\textbf{db}\\PostgreSQL 16};
+\node[c,below=0.9cm of app] (queue) {\textbf{queue}\\background jobs};
+\node[c,below=0.9cm of db] (redis) {\textbf{redis}\\cache + job queue};
+\node[c,above=0.9cm of app] (mig) {\textbf{migrate}\\runs once, exits};
+\node[above=0.9cm of caddy,font=\sffamily\small,align=center] (u) {Browser\\\scriptsize https://comet.phsa.ca};
+\draw[arr] (u) -- (caddy); \draw[arr] (caddy) -- (app); \draw[arr] (app) -- (db);
+\draw[arr] (app) -- (redis); \draw[arr] (queue) -- (redis); \draw[arr] (queue) -- (db);
+\draw[arr,dashed] (mig) -- (db.north west);
+\end{tikzpicture}
+\end{center}
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Container} & \thead{Job} \\
+\midrule
+\code{caddy} & Terminates HTTPS with the PHSA certificate and forwards to \code{app}. \\
+\code{app} & The web application (nginx + PHP-FPM). Listens on 8080 inside the Docker network. \\
+\code{queue} & Runs background jobs: MappingReport imports and auto-map candidate generation. If it is down, those jobs wait forever. \\
+\code{migrate} & Applies database schema changes at every start, then exits. \code{app} and \code{queue} wait for it. \\
+\code{db} & PostgreSQL 16. Holds everything: terms, maps, audit history, users and the vocabulary. \\
+\code{redis} & Cache and job queue. Can be lost without losing data. \\
+\bottomrule
+\end{tabularx}
+
+\code{app}, \code{queue} and \code{migrate} are the same image with a
+different role, so they always run the same code.
+
+\section{Where things live on the server}
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Path} & \thead{Contents} \\
+\midrule
+\code{/opt/comet} & Git checkout of the repository. \\
+\code{/opt/comet/modern/.env.production} & All settings: \code{APP\_KEY}, \code{APP\_URL}, sign-in, TLS. \textbf{Secret.} \\
+\code{/opt/comet/secrets/pg\_app\_pw.txt} & Database password. \textbf{Secret.} \\
+\code{/opt/comet/modern/docker/production/certs/} & \code{tls.crt} and \code{tls.key} for \code{comet.phsa.ca}. \textbf{Secret key.} \\
+\code{/opt/comet/vocab\_data/} & Athena vocabulary downloads (CSV) and Canadian \code{*\_CUSTOM.csv} files. \\
+\code{/opt/comet/public/mr\_data/} & Cerner MappingReport extracts for the \ui{Import} screen. \\
+\code{/opt/comet/modern/docker/production/backups/} & Database dumps. \\
+Docker volume \code{comet\_pg\_data} & The live database files. \\
+\bottomrule
+\end{tabularx}
+
+None of the secret files, data directories or backups are in git, and they
+must never be committed.
+
+% =====================================================================
+\chapter{Current state and next steps}
+
+As of this guide, COMET is running at \url{https://comet.phsa.ca} with the
+PHSA certificate, and local sign-in works. The database is new: it has no
+Cerner areas, no source terms and no vocabulary yet. The steps below take it
+to a working mapping service. Do them in this order.
+
+\begin{tabularx}{\linewidth}{@{}cP{0.3}Lc@{}}
+\toprule
+\thead{\#} & \thead{Step} & \thead{Why} & \thead{Chapter} \\
+\midrule
+1 & Run the server from \code{main} & The server runs branch \code{try/debian-base}. \code{main} still has the old Alpine image, which cannot build on the PHSA network. & \ref{ch:ops} \\
+2 & Secure the admin account & The break-glass admin starts with a known password. & \ref{ch:users} \\
+3 & Import the legacy data & Cerner areas only come from the legacy database. Nothing can be mapped before this. & \ref{ch:legacy} \\
+4 & Load the full Athena vocabulary & Without it, concept search finds nothing and every existing map looks invalid. & \ref{ch:vocab} \\
+5 & Clear the impact report, run auto-map & Fix maps that the new vocabulary made invalid; prepare candidates for mappers. & \ref{ch:vocab} \\
+6 & Set up nightly backups and test a restore & Until then, a disk failure loses all mapping work. & \ref{ch:backup} \\
+7 & Create team accounts & Local accounts now; Microsoft (Entra ID) sign-in later. & \ref{ch:users} \\
+8 & Set up Entra ID sign-in & Local passwords have no MFA and are not removed when staff leave PHSA. & \ref{ch:users} \\
+9 & Cut the first release & A frozen, named set of maps for the ETL. & \ref{ch:releases} \\
+10 & Retire the legacy app & After parity is confirmed and the team works only in COMET. & \ref{ch:legacy} \\
+\bottomrule
+\end{tabularx}
+
+\section{Checklist}
+
+\begin{itemize}[label=\todo]
+  \item \code{main} contains the Debian image; the server is on \code{main}.
+  \item Break-glass admin password changed and stored in the PHSA password manager.
+  \item Legacy data imported; \code{comet:verify-parity} shows 0 differences.
+  \item Athena vocabulary loaded; \code{comet:vocab-status} shows the release.
+  \item Impact report reviewed; \code{comet:auto-map --all} finished.
+  \item Nightly backup in cron; one restore tested on another machine.
+  \item \code{.env.production}, the database password, \code{APP\_KEY} and the TLS key stored safely outside the server.
+  \item Team accounts created with the right roles.
+  \item Entra ID sign-in working; local sign-in turned off (\code{AUTH\_LOCAL\_LOGIN=0}).
+  \item First release created and its STCM handed to the ETL team.
+  \item Certificate expiry date recorded in the team calendar.
+\end{itemize}
+
+% =====================================================================
+\chapter{Server operations}\label{ch:ops}
+
+\section{Everyday commands}
+
+\begin{shell}
+comet ps                         # status of every container
+comet logs -f app                # follow the web app log
+comet logs -f queue              # follow background jobs
+comet logs --tail=100 caddy      # TLS / proxy problems
+comet restart app                # restart one container
+comet up -d                      # apply changed settings; start what is stopped
+comet exec app php artisan list comet   # list COMET commands
+comet exec db psql -U comet_app -d comet  # database shell
+\end{shell}
+
+All containers should show \code{healthy} except \code{migrate}, which shows
+\code{exited (0)}. That is correct: it runs once at start.
+
+\begin{warning}[Never run \code{comet down -v}]
+The \code{-v} flag deletes the database volume, which holds every map, every
+audit record and every user. \code{comet down} without \code{-v} is safe.
+\end{warning}
+
+\section{Health checks}
+
+\begin{shell}
+curl -fsS https://comet.phsa.ca/up      # 200 = app and database answer
+comet ps                                # every service healthy
+df -h /var/lib/docker                   # free disk for the database
+\end{shell}
+
+\section{Move the server to \code{main}}
+
+The server was set up from the branch \code{try/debian-base}. It contains the
+Debian-based image and every production fix since. Merge it into \code{main}
+once, from a development machine:
+
+\begin{shell}
+git checkout main
+git merge --ff-only try/debian-base
+git push
+\end{shell}
+
+Then switch the server:
+
+\begin{shell}
+cd /opt/comet
+git fetch && git checkout main && git pull
+cd modern && comet build && comet up -d
+\end{shell}
+
+From then on, all changes go to \code{main}, and the server follows \code{main}.
+
+\section{Upgrading COMET}
+
+\begin{steps}
+  \item Back up the database first (section~\ref{sec:backup-now}).
+  \item Get the new code and rebuild:
+\begin{shell}
+cd /opt/comet && git pull
+cd modern && comet build && comet up -d
+\end{shell}
+  \item Check that the schema change worked and the app answers:
+\begin{shell}
+comet logs --tail=50 migrate
+curl -fsS https://comet.phsa.ca/up
+\end{shell}
+\end{steps}
+
+The app is unavailable for about half a minute while the \code{app}
+container restarts. Tell the team before upgrading during work hours.
+
+\subsection{Rolling back}
+
+\begin{shell}
+cd /opt/comet && git checkout <previous-commit-or-tag>
+cd modern && comet build && comet up -d
+\end{shell}
+
+Rolling back the code does \textbf{not} roll back database schema changes. If
+the bad version changed the schema, also restore the backup taken before the
+upgrade.
+
+\section{Changing settings}
+
+Settings live in \code{/opt/comet/modern/.env.production}. After any change:
+
+\begin{shell}
+comet up -d
+\end{shell}
+
+Docker recreates only the containers whose settings changed. The app caches
+its configuration when the container starts, so a changed setting has no
+effect until the container is recreated. Passing a variable with
+\code{comet exec -e} does not work for the same reason.
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Setting} & \thead{Meaning} \\
+\midrule
+\code{APP\_URL} & \code{https://comet.phsa.ca}. Used for links, the secure cookie and the Entra redirect. \\
+\code{APP\_KEY} & Encryption key. Never change it: every session and encrypted value becomes unreadable. \\
+\code{AUTH\_LOCAL\_LOGIN} & \code{1} allows email + password sign-in; \code{0} turns it off. \\
+\code{ENTRA\_CLIENT\_ID}, \code{ENTRA\_CLIENT\_SECRET}, \code{ENTRA\_TENANT\_ID} & Microsoft sign-in. Empty means the Microsoft button is hidden. \\
+\code{ENTRA\_REDIRECT\_URI} & Optional. Defaults to \code{APP\_URL/auth/callback}. \\
+\code{COMET\_OVERLAY} & \code{caddy} (current), \code{proxy}, \code{broadsea} or \code{none}. \\
+\code{COMET\_DOMAIN}, \code{COMET\_TLS} & Caddy's hostname and certificate files. \\
+\code{VOCAB\_DATA\_DIR} & Host folder with vocabulary files. Default \code{/opt/comet/vocab\_data}. \\
+\code{MR\_DATA\_DIR} & Host folder with Cerner extracts. Default \code{/opt/comet/public/mr\_data}. \\
+\code{LOG\_LEVEL} & Keep \code{warning}. \code{debug} can write sensitive values to the log. \\
+\code{COMET\_CLAIM\_TTL\_HOURS} & Hours before a mapper's claim on a term expires. Default 4. \\
+\bottomrule
+\end{tabularx}
+
+Relative paths in \code{.env.production} are relative to
+\code{modern/docker/production/}, not to your shell's current folder.
+
+\section{Start at boot}
+
+The containers restart on their own after a reboot
+(\code{restart: unless-stopped}), provided Docker itself starts at boot. The
+optional \code{comet.service} systemd unit adds an ordered start and stop.
+Check once:
+
+\begin{shell}
+systemctl is-enabled docker        # must print: enabled
+systemctl status comet             # if the unit is installed
+\end{shell}
+
+Test a reboot once before go-live, and again after any server change.
+
+\section{The TLS certificate}
+
+Caddy serves the PHSA-issued certificate from
+\code{modern/docker/production/certs/tls.crt} and \code{tls.key}. ACME
+(Let's Encrypt) is blocked on the PHSA network, so \textbf{the certificate
+does not renew itself}. Record the expiry date and renew it before then.
+
+\begin{shell}
+openssl x509 -in docker/production/certs/tls.crt -noout -subject -enddate
+\end{shell}
+
+To install a renewed certificate:
+
+\begin{steps}
+  \item Copy the new full chain (\code{all.pem}) and key to the server.
+  \item Let the helper check and convert them. It checks that the certificate
+        matches the key, orders the chain, and checks the name and dates. It
+        writes nothing if a check fails.
+\begin{shell}
+sh docker/production/certs/prepare.sh all.pem comet.phsa.ca.key
+\end{shell}
+  \item Restart Caddy and check:
+\begin{shell}
+comet restart caddy
+comet logs --tail=30 caddy
+echo | openssl s_client -connect comet.phsa.ca:443 -servername comet.phsa.ca 2>/dev/null | openssl x509 -noout -enddate
+\end{shell}
+  \item Delete the copies of the key outside \code{certs/}.
+\end{steps}
+
+\section{Scaling the background worker}
+
+Large imports and auto-map runs can queue behind each other. Add workers:
+
+\begin{shell}
+comet up -d --scale queue=3
+\end{shell}
+
+This is safe: each job goes to exactly one worker. Do not scale \code{app}.
+
+% =====================================================================
+\chapter{First data: importing from the legacy app}\label{ch:legacy}
+
+A new COMET database has no Cerner areas. The area definitions (names,
+allowed vocabularies, OMOP domains, attribute columns) exist only in the
+legacy MySQL database, together with the source terms, the maps and their
+history. So the first data step is always the legacy import.
+
+The import keeps legacy ids, so legacy and new exports can be compared
+row by row. It does not copy the legacy vocabulary tables: load a fresh Athena
+release instead (chapter~\ref{ch:vocab}). The order of the two steps does not
+matter.
+
+\section{What is imported}
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Legacy table(s)} & \thead{Becomes} \\
+\midrule
+\code{phsa\_mr\_sheets} and related & Cerner areas, with their vocabularies, domains, source columns and attributes. \\
+\code{phsa\_mr\_data}, codes, attributes, comments & Source terms. \\
+\code{phsa\_mr\_data\_targets} & Cerner's own suggested concept per term. \\
+\code{phsa\_all\_maps} & Maps. \\
+\code{phsa\_all\_maps\_hx} & Map history. Imported as already approved, so the review queue starts empty. \\
+\code{comet\_map\_releases} & Releases, if the legacy database had them. \\
+Data dictionary tables & Source/target table descriptions. \\
+\bottomrule
+\end{tabularx}
+
+Legacy user accounts are \textbf{not} imported. Create accounts in COMET
+(chapter~\ref{ch:users}).
+
+\section{Procedure}
+
+\begin{steps}
+  \item \textbf{Freeze the legacy app.} Tell the team to stop mapping in the
+        legacy app. Any change made after the dump is lost.
+  \item \textbf{Dump the legacy database.} A phpMyAdmin export (SQL format)
+        or:
+\begin{shell}
+mysqldump --single-transaction shaye067_phsa_db > legacy.sql
+\end{shell}
+        Copy it to the server, for example to \code{/opt/comet/db/init/legacy.sql}.
+  \item \textbf{Add the legacy settings} to \code{.env.production}:
+\begin{shell}
+LEGACY_DB_PASSWORD=<any long random value>
+LEGACY_DUMP=../../../db/init/legacy.sql
+\end{shell}
+        then run \code{comet up -d}, so the app containers get the password.
+  \item \textbf{Start a temporary MySQL} loaded with the dump. It joins the
+        COMET Docker network under the name \code{legacy-db}.
+\begin{shell}
+docker compose -f docker/production/compose.legacy.yaml --env-file .env.production up -d
+docker compose -f docker/production/compose.legacy.yaml --env-file .env.production logs -f
+\end{shell}
+        Wait for \code{ready for connections} \emph{after} the line that runs
+        \code{01-legacy.sql}. A 50\,MB dump takes one to two minutes.
+  \item \textbf{Import:}
+\begin{shell}
+comet exec app php artisan comet:migrate-legacy
+\end{shell}
+        It runs in one database transaction: it either imports everything or
+        nothing.
+  \item \textbf{Check parity:}
+\begin{shell}
+comet exec app php artisan comet:verify-parity
+\end{shell}
+        It compares every (source code, target concept) pair in both databases.
+        The result must be 0 only-in-legacy and 0 only-in-modern.
+  \item \textbf{Clean up.} Remove the temporary MySQL and its data, delete the
+        \code{LEGACY\_*} lines from \code{.env.production}, run
+        \code{comet up -d}, and delete the dump file.
+\begin{shell}
+docker compose -f docker/production/compose.legacy.yaml --env-file .env.production down -v
+\end{shell}
+\end{steps}
+
+\begin{warning}[\code{--fresh} deletes COMET data]
+\code{comet:migrate-legacy --fresh} first deletes all areas, terms, maps,
+audit history and releases in COMET. Use it only to repeat a failed or test
+import \emph{before} the team starts mapping in COMET. After that, never run
+the legacy import again.
+\end{warning}
+
+\section{Retiring the legacy app}
+
+Retire it when all of these are true: parity showed no differences, the team
+has worked in COMET for an agreed period, and the first COMET release has been
+accepted by the ETL team. Keep the final legacy dump, read-only, with the
+backups.
+
+% =====================================================================
+\chapter{Vocabulary management}\label{ch:vocab}
+
+\section{Why the vocabulary matters}
+
+OMOP only allows maps to \emph{standard} concepts: concepts with
+\code{standard\_concept = 'S'} and no \code{invalid\_reason}. COMET checks
+every map against the loaded vocabulary. It blocks maps to non-standard or
+invalid concepts and offers the standard replacement. Concept search,
+auto-map candidates, the \ui{OMOP Domains} view and the \ui{Impact} report
+all read the loaded vocabulary.
+
+The vocabulary comes from OHDSI Athena (\url{https://athena.ohdsi.org}). It
+changes a few times a year: concepts get deprecated, replaced or moved to
+another domain. COMET keeps your maps when you load a new release and shows
+you which ones the new release broke.
+
+\section{Choosing what to download}
+
+Sign in to Athena (free account), open \ui{Download}, and select at least the
+vocabularies the Cerner areas map to:
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Vocabulary} & \thead{Used for} \\
+\midrule
+SNOMED & Conditions, procedures, observations, many Cerner areas. \\
+LOINC & Lab tests and measurements. \\
+RxNorm, RxNorm Extension & Drugs. \\
+UCUM & Units. \\
+Gender, Race, Ethnicity, Visit & Demographics and encounter types (small). \\
+CMS Place of Service, Medicare Specialty, NUCC & Locations and provider specialties (small). \\
+CPT4 & Only if an area maps to it. Needs an extra licence step (below). \\
+\bottomrule
+\end{tabularx}
+
+\begin{warning}[Download the full set every time]
+If a vocabulary is missing from a download, every map to it looks
+``missing'' in the impact report after the load. Always download the full set
+the team maps to, not only the vocabularies that changed.
+\end{warning}
+
+To see which vocabularies each area allows:
+
+\begin{shell}
+comet exec db psql -U comet_app -d comet -c \
+  "select s.name, string_agg(v.vocabulary, ', ') from sheets s
+   join sheet_vocabularies v on v.sheet_id = s.id group by s.name order by 1;"
+\end{shell}
+
+\textbf{CPT4:} Athena sends CPT4 without concept names. Finish the download by
+running its \code{cpt.sh} with a UMLS API key before loading.
+
+\section{Disk space}
+
+The loaded vocabulary, with its search indexes, needs tens of gigabytes in the
+database volume, and the CSV files need space too. During a load, the old and
+the new vocabulary exist side by side for a short time. Plan for at least
+60\,GB free on the Docker disk before a full load:
+
+\begin{shell}
+df -h /var/lib/docker /opt/comet
+\end{shell}
+
+\section{Loading a release}
+
+\begin{steps}
+  \item Unzip the Athena download on the server into its own folder under
+        \code{/opt/comet/vocab\_data/}, for example \code{athena\_2026q4/}.
+        It must contain
+        \code{CONCEPT.csv}, \code{CONCEPT\_SYNONYM.csv},
+        \code{CONCEPT\_RELATIONSHIP.csv} and \code{VOCABULARY.csv}.
+  \item Optional: take a backup and create a release first, so you have a
+        frozen baseline from before the refresh (chapter~\ref{ch:releases}).
+  \item Load it:
+\begin{shell}
+comet exec app php artisan comet:load-vocab /vocab_data/athena_2026q4 --by="Your Name"
+\end{shell}
+  \item Check it:
+\begin{shell}
+comet exec app php artisan comet:vocab-status --search="essential hypertension"
+\end{shell}
+        It prints the release, concept counts per vocabulary, whether the
+        search indexes exist, and a sample search.
+  \item Open \ui{Impact} and work through the list (next section).
+  \item Generate new mapping candidates:
+\begin{shell}
+comet exec app php artisan comet:auto-map --all
+comet logs -f queue      # watch progress
+\end{shell}
+\end{steps}
+
+\begin{note}[Why the path is \code{/vocab\_data}]
+The loader uses PostgreSQL's server-side \code{COPY}, so the
+\emph{database} container reads the files. It sees the host folder
+\code{/opt/comet/vocab\_data} at \code{/vocab\_data}. The app container sees
+the same folder at \code{/var/www/vocab\_data}. Give \code{comet:load-vocab}
+the database path: \code{/vocab\_data/<folder>}.
+\end{note}
+
+\subsection{What the loader does}
+
+\begin{enumerate}
+  \item Copies each CSV into a staging table (\code{*\_stg}).
+  \item Keeps only the relationship types COMET uses (\code{Maps to},
+        \code{Mapped from}, \code{Concept replaced by}, \code{Concept poss\_eq to},
+        \code{Concept same\_as to} and a few others) and drops invalid rows.
+  \item Checks row counts and dates.
+  \item Builds the search indexes on the staging tables.
+  \item Swaps the staging tables in, in one transaction. Users see either the
+        old vocabulary or the new one, never a half-loaded one. COMET stays up
+        the whole time.
+  \item Records the load (release name, who, when, concept count) in
+        \code{vocab\_meta}. The release name is shown on several screens.
+\end{enumerate}
+
+A load does not change any map. It only changes what COMET says about the
+maps.
+
+\section{After a refresh: the impact report}
+
+\screenshot{impact}{\ui{Impact} lists every map whose target the current vocabulary no longer accepts. (Development data with a tiny sample vocabulary, so almost every map shows as missing.)}
+
+The \ui{Impact} report (\role{REVIEWER}) lists maps whose target is now:
+
+\begin{itemize}
+  \item \textbf{deprecated} -- the concept has an \code{invalid\_reason};
+  \item \textbf{non-standard} -- the concept is no longer standard;
+  \item \textbf{missing} -- the concept is not in the loaded vocabulary at all.
+\end{itemize}
+
+Where Athena gives a replacement (\code{Concept replaced by} or \code{Maps
+to}), COMET shows it. For each row a reviewer either clicks
+\ui{Remap to \ldots} (recorded in the map history) or \ui{Send to Question}
+so a mapper looks at it. Clear this list after every refresh, before the next
+release.
+
+\begin{tip}[Many ``missing'' rows right after a load?]
+That almost always means the download left out a vocabulary. Check
+\code{comet:vocab-status}, download the missing vocabulary with the rest of
+the set, and load again.
+\end{tip}
+
+\section{Canadian vocabularies}
+
+ICD-10-CA, CCI, SNOMED CT Canadian edition and pCLOCD are not in Athena's
+standard set and need separate licences (CIHI, Canada Health Infoway). COMET
+loads them as \emph{custom vocabularies} next to the Athena download.
+
+\begin{itemize}
+  \item Custom concepts get ids of 2,000,000,000 or higher (the OHDSI
+        convention), so they never collide with Athena ids.
+  \item They are loaded from optional files in the \emph{same folder} as the
+        Athena download:
+        \begin{itemize}
+          \item \code{CONCEPT\_CUSTOM.csv}
+          \item \code{CONCEPT\_SYNONYM\_CUSTOM.csv}
+          \item \code{CONCEPT\_RELATIONSHIP\_CUSTOM.csv}
+          \item \code{VOCABULARY\_CUSTOM.csv}
+        \end{itemize}
+        Same columns as the Athena files, tab-separated, \textbf{with a header
+        row}. A missing file is skipped.
+  \item They are part of the same swap, so they are only kept if the files are
+        in the folder you load. Copy them into every new download folder.
+\end{itemize}
+
+Create the files from the licensed CIHI and Infoway files with the converters.
+They run in the app container, so they use the app path
+\code{/var/www/vocab\_data}:
+
+\begin{shell}
+# classification -> concepts (+ French synonyms)
+comet exec app php artisan comet:convert-cihi icd10ca \
+  /var/www/vocab_data/cihi/icd10ca.tsv /var/www/vocab_data/athena_2026q4
+# SNOMED CT-CA map refset -> "Maps to" rows (run after SNOMED is loaded)
+comet exec app php artisan comet:convert-cihi-maps ICD10CA \
+  /var/www/vocab_data/cihi/refset.tsv /var/www/vocab_data/athena_2026q4
+# then load the folder as usual
+comet exec app php artisan comet:load-vocab /vocab_data/athena_2026q4 --by="Your Name"
+\end{shell}
+
+The converters keep a registry of the ids they hand out, so running them
+again gives the same ids and existing maps stay valid. Unresolved map pairs
+go to \code{cihi\_maps\_review.tsv} for manual review. The input formats are
+in \code{docs/vocab-refresh.md}.
+
+To let mappers pick a custom vocabulary in an area, add it to the area's
+allowed vocabularies:
+
+\begin{shell}
+comet exec db psql -U comet_app -d comet -c \
+  "insert into sheet_vocabularies (sheet_id, vocabulary) values (11, 'ICD10CA');"
+\end{shell}
+
+\section{Cadence}
+
+Refresh quarterly, or when an OHDSI vocabulary release affects the
+vocabularies you map to (\url{https://github.com/OHDSI/Vocabulary-v5.0/releases}).
+Each time: back up, create a pre-refresh release, load, clear the impact
+report, run auto-map, then create the next release.
+
+% =====================================================================
+\chapter{Users and access}\label{ch:users}
+
+\section{Roles}
+
+Each account has an \emph{enabled} flag and four independent roles. A
+disabled account can do nothing, whatever its roles.
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Role} & \thead{Can} \\
+\midrule
+(any signed-in user) & See \ui{Home}, \ui{Cerner Areas}, \ui{OMOP Domains}, \ui{Concepts}, and download exports. Read-only. \\
+\role{MAPPER} & Create, change and delete maps; set term status; use mapping mode. \\
+\role{IMPORTER} & Run MappingReport imports from the \ui{Import} screen. \\
+\role{REVIEWER} & Approve or return changes (\ui{Review}); fix maps after a vocabulary refresh (\ui{Impact}); see \ui{Team}. \\
+\role{ADMIN} & Manage users (\ui{Users}) and releases (\ui{Releases}). Also sees \ui{Team}. \\
+\bottomrule
+\end{tabularx}
+
+Menu items for roles a user does not have are hidden. Give people only the
+roles they need. In particular, keep \role{REVIEWER} separate from people who
+should not approve their own work, and keep \role{ADMIN} to two or three
+people.
+
+\screenshot{users}{\ui{Users}: tick boxes switch roles on and off immediately. Every change is recorded with who made it.}
+
+\section{Local accounts (current method)}
+
+Until Microsoft sign-in is set up, people sign in with an email and a password
+stored in COMET. Local sign-in requires \code{AUTH\_LOCAL\_LOGIN=1}.
+
+\subsection{The break-glass admin}
+
+\code{admin@comet.local} exists from the first start. Its first password is
+\code{change-me-now}; COMET forces a new password at the first sign-in and
+blocks everything else until it is changed. Store the new password in the
+PHSA password manager and share it only with the people who administer COMET.
+Use it for emergencies and setup; give administrators their own accounts with
+the \role{ADMIN} role for daily work.
+
+\subsection{Adding a team member}
+
+\begin{steps}
+  \item \ui{Users} $\rightarrow$ \ui{Add a local account}.
+  \item Enter the full name and email (the email is the sign-in name), tick
+        the roles, click \ui{Create account}.
+  \item A yellow box shows a temporary password such as
+        \code{JP2V-PtE7-DNhH-2U3D}. It is shown \textbf{once}. Give it to the
+        person by phone or in person, not in the same email as their sign-in
+        address. Then click \ui{I have passed it on -- hide it}.
+  \item At first sign-in, the person must choose their own password (12 to 72
+        characters). Until then, the \ui{Password} column shows
+        \emph{pending}.
+\end{steps}
+
+\subsection{Forgotten password}
+
+\ui{Users} $\rightarrow$ \ui{Reset} next to the person. COMET signs them out
+everywhere and shows a new temporary password. You cannot reset your own
+password there; use \ui{Change password} at the top right.
+
+\subsection{Someone leaves or changes job}
+
+Untick \ui{Enabled}. COMET signs them out at once, and they cannot sign in
+again. Their maps and history stay. Remove roles they no longer need the same
+way. Do not delete accounts: the audit history refers to them.
+
+\subsection{Nobody can sign in as admin}
+
+Someone with server access runs:
+
+\begin{shell}
+comet exec app php artisan comet:reset-password admin@comet.local
+\end{shell}
+
+It prints a temporary password and records the reset as done by ``server
+console''. It works for any local account.
+
+\subsection{Protection built in}
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Rule} & \thead{Detail} \\
+\midrule
+Password length & 12--72 characters; must differ from the current one. \\
+Wrong passwords & 5 per minute per email and network address, then a one-minute lock. \\
+Temporary passwords & 16 random characters, no look-alike characters; must be replaced at first sign-in. \\
+Password change or reset & Signs the person out of all other browsers. \\
+Disabling & Signs the person out at once. \\
+Audit & Account created, password reset, password changed, role and enabled changes. \\
+\bottomrule
+\end{tabularx}
+
+To see the audit trail:
+
+\begin{shell}
+comet exec db psql -U comet_app -d comet -c \
+  "select a.created_at, u.email, a.field, a.old_value, a.new_value, a.changed_by
+   from user_audits a join users u on u.id = a.user_id order by a.created_at desc limit 50;"
+\end{shell}
+
+\section{Microsoft sign-in (Entra ID)}
+
+Microsoft sign-in is the target method. It gives MFA and PHSA's own
+account lifecycle: when someone leaves PHSA, their Microsoft account is
+disabled and they lose access to COMET too.
+
+\subsection{Register the app (PHSA identity team)}
+
+Ask the team that manages PHSA's Entra ID tenant to create an app
+registration:
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Field} & \thead{Value} \\
+\midrule
+Name & COMET \\
+Supported account types & Accounts in this organizational directory only (single tenant) \\
+Platform & Web \\
+Redirect URI & \code{https://comet.phsa.ca/auth/callback} (exactly) \\
+Client secret & One secret; note its expiry date \\
+API permissions & Microsoft Graph \code{User.Read} (delegated) \\
+\bottomrule
+\end{tabularx}
+
+You need three values back: the \emph{Application (client) ID}, the
+\emph{Directory (tenant) ID} and the \emph{client secret value}.
+
+\subsection{Turn it on}
+
+\begin{steps}
+  \item Add to \code{.env.production}:
+\begin{shell}
+ENTRA_CLIENT_ID=<application id>
+ENTRA_TENANT_ID=<tenant id>
+ENTRA_CLIENT_SECRET=<secret value>
+\end{shell}
+  \item \code{comet up -d}. The sign-in page now shows \ui{Sign in with
+        Microsoft}, with local sign-in folded underneath.
+  \item Sign in with Microsoft yourself to test it.
+  \item Ask each team member to sign in with Microsoft once.
+        \begin{steps}
+          \item If they have a local account with the same email, COMET turns
+                it into a Microsoft account. It keeps its roles, its enabled
+                state and its history; the local password is removed.
+          \item Anyone else gets a new account \textbf{with no roles}. Grant
+                roles on \ui{Users}.
+          \item If someone's Microsoft email differs from their local email,
+                they get a second, empty account. Give it the roles and
+                disable the old local one.
+        \end{steps}
+  \item When everyone is on Microsoft, set \code{AUTH\_LOCAL\_LOGIN=0} and run
+        \code{comet up -d}. This also turns off the break-glass admin. Turn it
+        back on only if Microsoft sign-in is down and you need emergency
+        access.
+\end{steps}
+
+\begin{note}[Client secrets expire]
+Entra client secrets last at most two years. When it expires, nobody can sign
+in with Microsoft. Put the expiry date in the team calendar and rotate the
+secret before then: create a new secret, update \code{ENTRA\_CLIENT\_SECRET},
+run \code{comet up -d}.
+\end{note}
+
+% =====================================================================
+\chapter{The application, screen by screen}\label{ch:screens}
+
+This chapter shows each screen and who uses it. The \emph{User Guide}
+explains the mapping screens in more depth. Screenshots come from a
+development copy with legacy data and a very small sample vocabulary.
+
+\section{Sign-in and password}
+
+\screenshot[0.8\linewidth]{login}{Sign-in page with local accounts. With Entra configured, a \ui{Sign in with Microsoft} button appears above.}
+
+\section{Home}
+
+\screenshot{home}{\ui{Home}: overall progress by term count and by record volume, open terms, exclusions, and a per-area breakdown.}
+
+The second figure, \emph{by record volume}, weights each term by how often it
+occurs in Cerner data. It is the better measure of how much patient data the
+maps cover. Lower down, \ui{Home} links to all exports and, for mappers, shows
+terms a reviewer has returned to them.
+
+\section{Cerner Areas and the mapping grid}
+
+\screenshot{sheets}{\ui{Cerner Areas}: one row per area with progress, open terms, questions, SDO and exclusions.}
+
+\screenshot{grid}{Mapping grid for one area, most-used terms first. Filters for status, mapped state, vocabulary, domain and text. The pencil opens the term editor.}
+
+\section{Term editor}
+
+\screenshot{editor}{Term editor: source details, current maps, add a map, status and comment on the left; concept search and change history on the right.}
+
+The editor enforces the OMOP rule: a map can only target a standard, valid
+concept. It also shows where the same term is mapped elsewhere and can apply
+that decision to all identical unmapped terms.
+
+\section{Mapping mode}
+
+\screenshot{mapmode}{\ui{Mapping mode}: one term at a time, most-used first, with ranked candidates. Keys \key{1}--\key{9} map, \key{e} exclude, \key{q} question, \key{s} SDO, \key{k} skip.}
+
+Candidates come from \code{comet:auto-map}. Run it after every vocabulary
+load and every import, or mapping mode shows few or no candidates.
+
+\section{OMOP Domains and Concepts}
+
+\screenshot{domains}{\ui{OMOP Domains}: maps grouped by the target concept's domain. Maps whose target is not in the loaded vocabulary are counted separately.}
+
+\screenshot{concepts}{\ui{Concepts}: search the whole vocabulary by name and synonym, then open a concept to see its hierarchy and relationships.}
+
+\section{Review}
+
+\screenshot{review}{\ui{Review}: every term with unapproved changes. \ui{Inspect} shows before and after; \ui{Approve} accepts; \ui{Request changes} returns it to the mapper with a comment.}
+
+\section{Team}
+
+\screenshot{team}{\ui{Team}: review backlog and its age, returned work, questions, SDO counts, active claims and mapper throughput.}
+
+\section{Import}
+
+\screenshot{import}{\ui{Import} (\role{IMPORTER}): one row per area, whether an extract file exists, and whether it is newer than the last import.}
+
+An import runs in the \code{queue} container. It matches rows to existing
+terms by their source codes, updates counts and Cerner's suggested concept,
+adds new terms, and marks each term \emph{New in MR}, \emph{Still in MR} or
+\emph{Absent in latest MR}. It never deletes maps. Each run is recorded with
+its result at the bottom of the screen.
+
+The extract for an area must be in \code{MR\_DATA\_DIR}, named exactly after the
+area plus \code{.txt}, for example \code{Diagnosis \& Problem.txt}. Its header
+must match the area's configured columns and include \code{OMOP Concept ID};
+otherwise the run fails with a message and nothing changes.
+
+\section{Releases and exports}\label{sec:exports}
+
+\screenshot{releases}{\ui{Releases} (\role{ADMIN}): freeze all current maps under a name, tagged with the vocabulary release; download any release as STCM.}
+
+See chapter~\ref{ch:releases}.
+
+% =====================================================================
+\chapter{Releases and exports}\label{ch:releases}
+
+\section{Exports}
+
+Any signed-in user can download these from \ui{Home} (the \ui{Export} menu item
+downloads the live STCM directly):
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Export} & \thead{Contents and use} \\
+\midrule
+STCM (live) & All current maps in OMOP \code{SOURCE\_TO\_CONCEPT\_MAP} format. Changes as people map. Good for checks, not for production ETL. \\
+STCM (release) & The maps frozen in one release. Use this for the ETL. \\
+Usagi & Maps in Usagi's format, with equivalence and target domain. For exchange with other OHDSI tools. \\
+Exclusions & Terms marked out of scope. \\
+SDO Submissions & Terms with no standard concept, to send to OHDSI, CIHI or Infoway. \\
+\bottomrule
+\end{tabularx}
+
+\section{Releases}
+
+A release is a named, frozen copy of all current maps, tagged with the
+vocabulary release that was loaded at the time. Its STCM export never
+changes, even after later mapping work or vocabulary refreshes. That makes
+ETL runs reproducible: the ETL team can always say exactly which maps and
+which vocabulary they used.
+
+\begin{steps}
+  \item Make sure the \ui{Review} queue and the \ui{Impact} report are empty,
+        or that you accept what is left.
+  \item \ui{Releases} $\rightarrow$ enter a name (for example
+        \code{2026-Q4}) and notes $\rightarrow$ \ui{Create release}.
+  \item Download its \ui{STCM CSV} and hand it to the ETL team together with
+        the vocabulary release name shown in the list.
+\end{steps}
+
+Release names must be unique. Releases cannot be edited or deleted.
+
+\begin{tip}[Name releases after the schedule]
+Use a predictable name, such as the quarter, and say in the notes why the
+release was made (``before vocabulary refresh'', ``ETL load 3'').
+\end{tip}
+
+% =====================================================================
+\chapter{Backup and recovery}\label{ch:backup}
+
+The PostgreSQL database holds all mapping work. The vocabulary can be
+reloaded from Athena, but maps, history, users and releases cannot be
+recreated. Back up the database every night and keep copies off the server.
+
+\section{Back up now}\label{sec:backup-now}
+
+\begin{shell}
+comet exec -T db sh -c 'pg_dump -U comet_app -Fc comet > /backups/comet-$(date +%F-%H%M).dump'
+ls -lh docker/production/backups/
+\end{shell}
+
+Dumps include the loaded vocabulary, so they can be several gigabytes.
+
+\section{Nightly backup}
+
+Add to the crontab of a user that can run Docker (\code{crontab -e}):
+
+\begin{shell}
+0 2 * * * /usr/local/bin/comet exec -T db sh -c 'pg_dump -U comet_app -Fc comet > /backups/comet-$(date +\%F).dump' && find /opt/comet/modern/docker/production/backups -name '*.dump' -mtime +14 -delete
+\end{shell}
+
+This keeps 14 days on the server. Copy the dumps to PHSA backup storage as
+well: a backup on the same disk does not survive a disk or server failure.
+
+\section{What else to keep}
+
+A database dump is useless without these. Keep copies in the PHSA password
+manager or secure storage:
+
+\begin{itemize}
+  \item \code{/opt/comet/modern/.env.production} (contains \code{APP\_KEY});
+  \item \code{/opt/comet/secrets/pg\_app\_pw.txt};
+  \item the TLS certificate and key;
+  \item the Entra client secret, once in use;
+  \item the licensed CIHI/Infoway source files and generated \code{*\_CUSTOM.csv} files.
+\end{itemize}
+
+\section{Restore}
+
+\begin{shell}
+comet stop app queue                       # stop everything that writes
+comet exec db pg_restore -U comet_app -d comet --clean --if-exists /backups/<file>.dump
+comet start app queue
+\end{shell}
+
+\section{Rebuild on a new server}
+
+\begin{steps}
+  \item Prepare the server and clone the repository
+        (\code{modern/docker/production/README.md}).
+  \item Restore \code{.env.production}, the database password file and the
+        certificate files.
+  \item \code{comet build \&\& comet up -d}.
+  \item Copy the latest dump into \code{docker/production/backups/} and
+        restore it as above.
+  \item Point DNS for \code{comet.phsa.ca} at the new server.
+\end{steps}
+
+\begin{warning}[Test the restore]
+Restore a dump on another machine at least once, and after any major
+change. A backup that has never been restored is not known to work.
+\end{warning}
+
+% =====================================================================
+\chapter{Security}
+
+\begin{itemize}[label=\todo]
+  \item \code{APP\_DEBUG=false} (the default). Never turn it on in production:
+        error pages would show settings and data.
+  \item \code{.env.production} and the secrets folder are \code{chmod 600} and
+        not in git. Run \code{git status} before any commit on the server.
+  \item Only ports 80 and 443 open on the host firewall. PostgreSQL and Redis
+        are not published to the host.
+  \item The break-glass password changed; local sign-in off once Entra works.
+  \item Nobody shares accounts. Every map change is recorded under the
+        account that made it.
+  \item Accounts disabled the day someone leaves (automatic once on Entra).
+  \item Roles reviewed every quarter on the \ui{Users} screen.
+  \item Host operating system receives security updates
+        (\code{unattended-upgrades} or a patch schedule).
+  \item New COMET image built after PHP security releases
+        (\code{comet build \&\& comet up -d}).
+  \item Licensed vocabulary files (CIHI, Infoway, CPT4) stay on the server and
+        are never committed or shared.
+\end{itemize}
+
+COMET stores source term descriptions and usage counts from Cerner, not
+patient records. Still, treat the database and its backups as internal PHSA
+data.
+
+% =====================================================================
+\chapter{Best practices}
+
+\section{Running the service}
+
+\begin{itemize}
+  \item Back up before every upgrade, vocabulary load and large import.
+  \item Upgrade and refresh outside work hours, and tell the team first.
+  \item Change one thing at a time: upgrade, check, then load the vocabulary,
+        check, then import.
+  \item Keep the server on \code{main}. Do not edit code on the server; make
+        changes in git and pull them.
+  \item Watch disk space. The database grows with each vocabulary load and
+        the backups grow with it.
+  \item Keep a short change log (date, what, who) for the server.
+\end{itemize}
+
+\section{Running the mapping work}
+
+\begin{itemize}
+  \item Map by usage. Mapping mode and the grid sort by record count, so the
+        first few hundred terms in an area usually cover most of its data.
+        Track the \emph{by record volume} figure on \ui{Home}.
+  \item Run \code{comet:auto-map} after every import and vocabulary load, so
+        mappers get candidates.
+  \item Keep the review queue short. Use \ui{Team} to watch the backlog age;
+        aim to review within a week.
+  \item Clear the \ui{Impact} report after every vocabulary refresh, before
+        the next release.
+  \item Use \emph{SDO Submission} for terms with no standard concept instead
+        of forcing a wrong map. Send the SDO export to the right body
+        regularly.
+  \item Cut releases on a schedule and give the ETL team a release, never
+        the live STCM.
+  \item Have a second person review difficult areas (drugs, lab results).
+\end{itemize}
+
+% =====================================================================
+\chapter{Pitfalls and troubleshooting}
+
+\section{Known pitfalls}
+
+\begin{xltabular}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.3\linewidth}L@{}}
+\toprule
+\thead{Pitfall} & \thead{What happens and how to avoid it} \\
+\midrule
+\endhead
+\code{comet down -v} & Deletes the database volume and all work. Never use \code{-v}. \\
+\code{comet:migrate-legacy --fresh} after mapping has started & Deletes all COMET mapping work. Only for repeating the first import. \\
+Changing \code{APP\_KEY} & Everyone is signed out and encrypted values become unreadable. Never change it; back it up. \\
+Partial Athena download & Maps to the missing vocabularies show as ``missing''. Download the full set. \\
+Forgetting \code{*\_CUSTOM.csv} on refresh & Canadian concepts disappear in the new load and their maps show as missing. Copy the files into every new folder. \\
+Wrong vocabulary path & \code{comet:load-vocab} needs \code{/vocab\_data/<folder>}, not \code{/var/www/vocab\_data/<folder>}. \\
+Setting changed but no effect & The app caches settings at start. Run \code{comet up -d} after editing \code{.env.production}. \\
+\code{queue} container down & Imports and auto-map are queued but never run. Check \code{comet ps}. \\
+Certificate expiry & ACME is blocked, so nothing renews it. Track the date. \\
+Entra secret expiry & Microsoft sign-in stops working. Track the date. \\
+Old Alpine image on \code{main} & Fails to build on the PHSA network (\code{apk} errors). Merge \code{try/debian-base}. \\
+Building without the proxy & On the PHSA network, builds may need \code{HTTP\_PROXY}/\code{HTTPS\_PROXY} exported first; see the deployment README. \\
+Editing the legacy app after the dump & Those changes are not in COMET. Freeze the legacy app before dumping. \\
+Extract file misnamed & The \ui{Import} screen shows ``no file''. Name it exactly \code{<area name>.txt}. \\
+\bottomrule
+\end{xltabular}
+
+\section{Troubleshooting}
+
+\begin{xltabular}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.3\linewidth}>{\raggedright\arraybackslash}p{0.27\linewidth}L@{}}
+\toprule
+\thead{Symptom} & \thead{Likely cause} & \thead{Fix} \\
+\midrule
+\endhead
+Site does not load & Caddy or app down & \code{comet ps}; \code{comet logs caddy}; \code{comet logs app}. \\
+Browser certificate warning & Expired or wrong certificate & Check with \code{openssl} (chapter~\ref{ch:ops}); replace and \code{comet restart caddy}. \\
+Buttons do nothing, searches never return & Interactive script failed to load & Check the browser console for a 404 on \code{livewire.min.js}; make sure the image is current (\code{comet build \&\& comet up -d}). \\
+Container \code{unhealthy} & App cannot reach the database, or a crash & \code{comet logs app}; \code{comet logs db}; check disk space. \\
+``Too many sign-in attempts'' & 5 wrong passwords in a minute & Wait one minute. \\
+User always sent to Change password & Temporary password not yet replaced & Expected; they must choose a new password. \\
+Microsoft error AADSTS50011 & Redirect URI mismatch & Must be exactly \code{https://comet.phsa.ca/auth/callback} in Entra and match \code{APP\_URL}. \\
+Microsoft error AADSTS7000215 & Wrong or expired client secret & Create a new secret; update \code{.env.production}; \code{comet up -d}. \\
+``Another COMET account already uses this email'' & Microsoft account email clashes with an existing Microsoft account & Fix in the database with care, or ask the developer. \\
+``Sign-in is not configured'' & Entra empty and \code{AUTH\_LOCAL\_LOGIN=0} & Set one of them; \code{comet up -d}. \\
+Concept search finds nothing & No vocabulary loaded, or wrong filters & \code{comet:vocab-status}; try untick \ui{Standard}, choose all vocabularies. \\
+Mapping mode has no candidates & Auto-map not run since the load or import & \code{comet:auto-map --all}; watch \code{comet logs -f queue}. \\
+Vocabulary load ``file not found'' & Wrong path & Use \code{/vocab\_data/<folder>}; check with \code{comet exec db ls /vocab\_data}. \\
+Vocabulary load fails on a row & Hand-edited file missing trailing tabs & Every row needs every column, including empty trailing ones. \\
+Disk full during load & Athena data is large & Free space; remove old download folders after loading. \\
+Import ``no data file'' & File missing or misnamed & \code{comet exec app ls /var/www/mr\_data}. \\
+Import run failed & Header does not match the area & Read the run's message on \ui{Import}; get a correct extract. \\
+\code{migrate-legacy} cannot reach the database & Temporary MySQL not ready, or password not applied & Wait for the dump to load; \code{comet up -d} after editing settings. \\
+\bottomrule
+\end{xltabular}
+
+% =====================================================================
+\appendix
+\chapter{Command reference}
+
+All commands run as \code{comet exec app php artisan <command>}.
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{0.42\linewidth}L@{}}
+\toprule
+\thead{Command} & \thead{What it does} \\
+\midrule
+\code{comet:load-vocab <dir> -{}-by=<name>} & Load an Athena release (and \code{*\_CUSTOM.csv}) from \code{/vocab\_data/<dir>}. \\
+\code{comet:vocab-status [-{}-search=<text>]} & Show the loaded release, counts, index state and a sample search. \\
+\code{comet:auto-map <area id> | -{}-all [-{}-sync]} & Generate mapping candidates. Queued unless \code{-{}-sync}. Never creates maps. \\
+\code{comet:convert-cihi <type> <input> <outdir>} & Convert a CIHI/Infoway file (\code{icd10ca}, \code{cci}, \code{snomedca}, \code{pclocd}) to \code{*\_CUSTOM.csv}. \\
+\code{comet:convert-cihi-maps <vocab> <refset> <outdir>} & Convert a SNOMED CT-CA map refset into \code{Maps to} rows. \\
+\code{comet:migrate-legacy [-{}-fresh]} & Import the legacy MySQL database. \\
+\code{comet:verify-parity [-{}-show=20]} & Compare maps with the legacy database. \\
+\code{comet:reset-password <email>} & Issue a temporary password for a local account. \\
+\bottomrule
+\end{tabularx}
+
+Area ids are listed with:
+
+\begin{shell}
+comet exec db psql -U comet_app -d comet -c "select id, name from sheets order by name;"
+\end{shell}
+
+\chapter{Glossary}
+
+\begin{tabularx}{\linewidth}{@{}P{0.33}L@{}}
+\toprule
+\thead{Term} & \thead{Meaning} \\
+\midrule
+Athena & OHDSI's website for downloading the standardized vocabularies. \\
+Cerner area (sheet) & One MappingReport category, such as \emph{Event} or \emph{Location}. \\
+CDM & OMOP Common Data Model, the target database structure. \\
+CKI & Cerner's concept identifier; sometimes points at a SNOMED, ICD-10 or Multum code. \\
+Equivalence & How close a map is: equal, equivalent, wider, narrower or inexact. \\
+ETL & The process that loads Cerner data into the OMOP CDM. \\
+Impact report & List of maps that the current vocabulary no longer accepts. \\
+MappingReport (MR) & Cerner's tab-separated export of source terms for one area. \\
+Release & Named, frozen copy of all maps, tagged with a vocabulary release. \\
+SDO & Standards development organization (OHDSI, CIHI, Infoway). \\
+Standard concept & An OMOP concept allowed as a map target (\code{standard\_concept = 'S'}). \\
+STCM & \code{SOURCE\_TO\_CONCEPT\_MAP}, the OMOP table of source-to-standard maps. \\
+\bottomrule
+\end{tabularx}
+
+\end{document}

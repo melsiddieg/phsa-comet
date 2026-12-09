@@ -1,0 +1,583 @@
+\documentclass[11pt,oneside,openany]{book}
+\usepackage{comet-guide}
+\renewcommand{\guidetitle}{COMET User Guide}
+\hypersetup{pdftitle={COMET User Guide},pdfauthor={PHSA COMET team}}
+
+\begin{document}
+\frontmatter
+\cometcover{User Guide}
+  {Mapping Cerner terms to OMOP standard concepts}
+  {For mappers, reviewers and importers working in COMET at \texttt{https://comet.phsa.ca}.}
+  {Version 1.0 \textbullet\ October 2026}
+
+\tableofcontents
+
+\mainmatter
+% =====================================================================
+\chapter{Welcome}
+
+COMET is where the PHSA team maps Cerner source terms to OMOP standard
+concepts. Each map says ``when Cerner records \emph{this code}, it means
+\emph{this OMOP concept}''. The OMOP ETL uses these maps to load Cerner data
+into the OMOP Common Data Model, so that researchers can run the same
+analysis on PHSA data as on any other OMOP database.
+
+\section{The idea in one picture}
+
+\begin{center}
+\begin{tikzpicture}[
+  b/.style={draw=cometbrown,fill=cometcream,rounded corners=2pt,font=\sffamily\small,align=center,text width=4.1cm,minimum height=1.6cm},
+  arr/.style={-{Stealth[length=2.2mm]},thick,color=cometbrown}]
+\node[b] (s) {\textbf{Cerner source term}\\\scriptsize Nomenclature 17806565\\``Hypertension''};
+\node[b,right=1.8cm of s] (t) {\textbf{OMOP standard concept}\\\scriptsize 316866 \textbullet\ SNOMED\\``Hypertensive disorder''};
+\draw[arr] (s) -- node[above,font=\sffamily\scriptsize]{Maps to} (t);
+\end{tikzpicture}
+\end{center}
+
+A \textbf{source term} is one Cerner code with its description, for example a
+nomenclature entry or an event code. A \textbf{standard concept} is an entry in
+the OHDSI vocabulary that OMOP allows as a target. Your job is to choose the
+right standard concept, or to say why there is none.
+
+\section{Who does what}
+
+\begin{tabularx}{\linewidth}{@{}P{0.2}L@{}}
+\toprule
+\thead{Role} & \thead{What you do in COMET} \\
+\midrule
+\role{MAPPER} & Map source terms; mark terms as questions, out of scope, or needing a new standard concept. \\
+\role{REVIEWER} & Check and approve mappers' changes; send work back with a comment; fix maps after a vocabulary update; watch team progress. \\
+\role{IMPORTER} & Load new Cerner MappingReport extracts. \\
+\role{ADMIN} & Users, releases and server tasks. See the \emph{Administrator Guide}. \\
+\bottomrule
+\end{tabularx}
+
+You may have more than one role. Menu items for roles you do not have are
+hidden. Everyone who can sign in can look at all areas, search concepts and
+download exports.
+
+% =====================================================================
+\chapter{Signing in}
+
+\section{Your first sign-in}
+
+An administrator creates your account and gives you a \textbf{temporary
+password}, for example \code{JP2V-PtE7-DNhH-2U3D}, by phone or in person.
+
+\begin{steps}
+  \item Open \url{https://comet.phsa.ca}.
+  \item Enter your work email and the temporary password, including the
+        dashes. Click \ui{Sign in}.
+  \item COMET asks you to choose your own password. Enter the temporary
+        password as \ui{Current password}, then your new password twice.
+        Click \ui{Save new password}.
+\end{steps}
+
+\screenshot[0.85\linewidth]{password}{Choose your own password. It must be 12 to 72 characters. A short sentence is easy to remember and hard to guess.}
+
+\section{Later}
+
+\begin{itemize}
+  \item \textbf{Change your password:} \ui{Change password} at the top right.
+        This signs you out of every other browser.
+  \item \textbf{Forgot your password:} ask a COMET administrator. They will
+        give you a new temporary password.
+  \item \textbf{``Too many sign-in attempts'':} after 5 wrong passwords in a
+        minute, wait one minute and try again.
+  \item \textbf{Sign out:} the button at the top right shows your name.
+\end{itemize}
+
+\begin{note}[Microsoft sign-in is coming]
+COMET will move to PHSA Microsoft sign-in. When it does, click \ui{Sign in
+with Microsoft}. If your Microsoft email is the same as your COMET email, you
+keep your roles and your work history. You will no longer need a COMET
+password.
+\end{note}
+
+% =====================================================================
+\chapter{Finding your way}
+
+\section{The menu}
+
+\begin{tabularx}{\linewidth}{@{}P{0.2}P{0.18}L@{}}
+\toprule
+\thead{Menu} & \thead{Who} & \thead{Use it to} \\
+\midrule
+\ui{Home} & everyone & See overall progress, work returned to you, and exports. \\
+\ui{Cerner Areas} & everyone & Pick an area and open its mapping grid. \\
+\ui{OMOP Domains} & everyone & See maps grouped by the target's OMOP domain. \\
+\ui{Concepts} & everyone & Search the OMOP vocabulary and inspect concepts. \\
+\ui{Review} & reviewers & Approve or return changes. \\
+\ui{Impact} & reviewers & Fix maps after a vocabulary update. \\
+\ui{Team} & reviewers & Backlog, throughput and pipeline numbers. \\
+\ui{Import} & importers & Load new Cerner extracts. \\
+\ui{Export} & everyone & Download the live maps (STCM file). \\
+\bottomrule
+\end{tabularx}
+
+\section{Home}
+
+\screenshot{home}{\ui{Home} shows how much is mapped, by number of terms and by how often the terms occur in Cerner data.}
+
+\begin{itemize}
+  \item \textbf{terms mapped} -- the share of terms with at least one map.
+  \item \textbf{by record volume} -- the same, but each term counts as often
+        as it appears in Cerner data. This is the number that matters most:
+        mapping the 500 most-used terms of an area often covers most of its
+        data.
+  \item \textbf{terms still open} -- not mapped and not excluded. The
+        \code{?} count is open questions.
+  \item \textbf{Per-sheet breakdown} -- click to see each area.
+\end{itemize}
+
+If a reviewer returned some of your work, a \ui{Returned to you} list appears
+on \ui{Home}. Start there.
+
+% =====================================================================
+\chapter{Mapping}
+
+\section{Cerner areas}
+
+\screenshot{sheets}{\ui{Cerner Areas}: each area with its progress and counts of mapped, open, question, SDO and excluded terms.}
+
+Click an area name to open its mapping grid.
+
+\section{The mapping grid}
+
+\screenshot{grid}{Mapping grid. Most-used terms come first. The pencil opens the term editor.}
+
+Each row is one source term. The columns depend on the area; typically:
+
+\begin{tabularx}{\linewidth}{@{}P{0.22}L@{}}
+\toprule
+\thead{Column} & \thead{Meaning} \\
+\midrule
+Status & \ding{51}\ included, \textbf{?} question, excluded, or SDO. \\
+Code / ID & The Cerner code, for example the nomenclature ID. \\
+Source string & The Cerner description. \\
+Count & How many times the term occurs in Cerner data. \\
+Map Src & \emph{User}: mapped by a person. \emph{Auto}: Cerner's MappingReport suggested a concept, which is not a map until someone confirms it. \\
+Map Target & The standard concept(s) the term maps to, with the concept id. \\
+Domain, Vocabulary & Of the target concept. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Filters}
+
+\screenshot{grid_filtered}{Filtering the \emph{Event} area for ``Hemoglobin''. Unmapped rows show \emph{-- unmapped --}.}
+
+\begin{itemize}
+  \item \ui{Term status}: included, excluded, questions, to submit to SDO,
+        submitted to SDO, or \emph{returned by reviewer}.
+  \item \ui{Mapped}: mapped, auto-map only (Cerner suggestion, no map yet), or
+        not mapped.
+  \item \ui{Vocabulary} and \ui{Domain}: of the target.
+  \item \ui{Search description}: text in the Cerner description.
+\end{itemize}
+
+A \textbf{\textcolor{softgrey}{person icon}} on a row means another mapper has
+the term open. Pick a different term; the claim expires after a few hours if
+they leave it.
+
+\section{The term editor}
+
+Click the pencil on a row to open the editor. Opening a term
+\emph{claims} it, so two people do not map the same term at the same time.
+
+\screenshot{editor}{Term editor. Left: the source term, its maps, add a map, status. Right: concept search and change history.}
+
+\subsection{Left side: the term and its maps}
+
+\begin{itemize}
+  \item \textbf{Source details}: codes, description, vocabulary, Cerner CKI,
+        count, and \emph{MR status} (\emph{New in MR}, \emph{Still in MR} or
+        \emph{Absent in latest MR}, from the last import).
+  \item \textbf{Maps}: the current maps. Change a map's equivalence and click
+        \ui{Update}, or \ui{Delete} it.
+  \item \textbf{Add map}: type a concept code, pick its vocabulary and the
+        equivalence, click \ui{Add}. Usually you add maps from the search
+        results instead (next section).
+  \item \textbf{Status} and \textbf{Comment}: see chapter~\ref{ch:status}.
+        Click \ui{Save status}.
+\end{itemize}
+
+\subsection{Right side: find the target}
+
+\begin{steps}
+  \item The search box starts with the term's description. Edit it to the
+        words that matter. Search looks at concept names \emph{and}
+        synonyms, ignores accents, and tolerates small typos.
+  \item Narrow it with \ui{Domain}. \ui{Sheet vocabularies} limits the search
+        to the vocabularies allowed for this area. Leave \ui{Standard} and
+        \ui{Valid} ticked.
+  \item Click \ui{Search}. Results are ranked; the score and the match
+        (\emph{name} or \emph{synonym}) are shown.
+  \item Click \ui{Use} on the right result to map to it. To check a concept
+        first, open it in \ui{Concepts} to see its parents, children and
+        synonyms.
+\end{steps}
+
+\subsection{Guardrails}
+
+COMET does not let you save a map to a concept that is not standard or no
+longer valid. OMOP requires standard concepts. When you pick such a concept,
+COMET shows its standard replacement, if the vocabulary has one. This is on
+purpose; do not work around it.
+
+\subsection{Mapped elsewhere}
+
+If the same Cerner term is already mapped on another row, a yellow box
+\ui{This term is mapped elsewhere} shows those targets. You can reuse that
+decision with one click, or apply it to every identical unmapped term in the
+area. Check that the other map is right first: copying a wrong map copies the
+mistake.
+
+\subsection{Change history}
+
+Every add, update, delete and status change is recorded with who did it and
+when. Reviewers see the same history.
+
+\section{Mapping mode (fast, keyboard)}
+
+For volume work, open an area and click \ui{Mapping mode}. It shows one
+unmapped term at a time, most-used first, with ranked candidate concepts.
+
+\screenshot{mapmode}{Mapping mode. Press a number to map the candidate, or a letter to set a status.}
+
+\begin{tabularx}{\linewidth}{@{}P{0.12}L@{}}
+\toprule
+\thead{Key} & \thead{Action} \\
+\midrule
+\key{1}--\key{9} & Map to that candidate and go to the next term. \\
+\key{e} & Excluded (out of scope). \\
+\key{q} & Question: needs a subject-matter expert. \\
+\key{s} & SDO submission: no standard concept exists. \\
+\key{k} & Skip; leave it for later. \\
+\key{/} & Jump to the search box to find a concept that is not in the list. \\
+\bottomrule
+\end{tabularx}
+
+Choose the \ui{equivalence} \emph{before} pressing a number if the match is
+not exact. After each map, a green line confirms what was saved:
+
+\screenshot{mapmode_after}{After mapping: the confirmation line, and the next term. ``No candidates'' means: search with \key{/}, or use a status key.}
+
+Candidates are prepared in advance by an administrator. If an area shows no
+candidates at all, ask them to run auto-map for it. Candidates are only
+suggestions: COMET never creates a map on its own.
+
+\section{Concepts}
+
+\screenshot{concepts}{\ui{Concepts}: search the whole vocabulary, with domain, vocabulary, standard and valid filters. \emph{Team uses} shows how often the team already maps to a concept.}
+
+Click a concept to see its details, its place in the hierarchy (parents and
+children), its relationships and its synonyms. Use this when two candidates
+look alike.
+
+\section{OMOP Domains}
+
+\ui{OMOP Domains} groups all maps by the domain of their target (Condition,
+Measurement, Drug, \ldots). It is a quick way to spot odd maps: for example a
+lab test that ended up in the Condition domain.
+
+% =====================================================================
+\chapter{Choosing the right target}
+
+\section{Rules}
+
+\begin{enumerate}
+  \item \textbf{Map meaning, not words.} ``Chest Pain NYD'' (not yet
+        diagnosed) is still \emph{Chest pain}.
+  \item \textbf{Standard and valid only.} COMET enforces this.
+  \item \textbf{Right domain.} A lab test is a Measurement, a diagnosis is a
+        Condition, a medication is a Drug. If the best match is in an odd
+        domain, think again or ask.
+  \item \textbf{Most specific concept that is still true.} Do not map ``Type 2
+        diabetes with nephropathy'' to plain \emph{Diabetes mellitus} if a
+        precise concept exists. Do not invent detail that the source does
+        not have.
+  \item \textbf{Set the equivalence honestly} (next section).
+  \item \textbf{One term may need two maps} when it combines two ideas, for
+        example a condition and a body site. Ask a reviewer if unsure.
+  \item \textbf{Do not force it.} If no concept means the same thing, use
+        \emph{Question} or \emph{SDO Submission} instead of a near miss.
+  \item \textbf{Be consistent.} Check how the team already maps similar terms
+        (\emph{Team uses} in \ui{Concepts}, and \emph{mapped elsewhere}).
+  \item \textbf{Write a comment} for any decision that is not obvious.
+        Reviewers read it.
+\end{enumerate}
+
+\section{Equivalence}
+
+\begin{tabularx}{\linewidth}{@{}P{0.18}L@{}}
+\toprule
+\thead{Value} & \thead{Use when the target is \ldots} \\
+\midrule
+EQUAL & exactly the same thing, same wording. \\
+EQUIVALENT & the same meaning in different words. \\
+WIDER & broader than the source (source is more detailed). \\
+NARROWER & more detailed than the source. Use rarely: it adds detail the data does not have. \\
+INEXACT & related but not the same; the best available. \\
+\bottomrule
+\end{tabularx}
+
+\section{Examples}
+
+\begin{tabularx}{\linewidth}{@{}P{0.3}P{0.3}L@{}}
+\toprule
+\thead{Source term} & \thead{Target} & \thead{Why} \\
+\midrule
+Hypertension & Hypertensive disorder (SNOMED) & Same meaning; EQUIVALENT. \\
+Abdominal Pain NYD & Abdominal pain (SNOMED) & ``Not yet diagnosed'' does not change the finding. \\
+Hemoglobin & Hemoglobin [Mass/volume] in Blood (LOINC) & Lab result; LOINC is the standard for measurements. \\
+No Chronic Problems & Chronic disease absent (SNOMED) & An absence is still a mappable finding. \\
+Local free-text ``see note'' & -- (Excluded) & Has no clinical meaning. \\
+\bottomrule
+\end{tabularx}
+
+% =====================================================================
+\chapter{Term status}\label{ch:status}
+
+Every term has a status. Set it in the editor (then \ui{Save status}) or with a
+key in mapping mode.
+
+\begin{tabularx}{\linewidth}{@{}P{0.26}L@{}}
+\toprule
+\thead{Status} & \thead{Use when} \\
+\midrule
+\ding{51}\ Included & The term should be mapped. This is the default. \\
+\textbf{?} Question & You are not sure what the term means. A subject-matter expert must clarify it. Say what you need to know in the comment. \\
+Excluded & The term should not be mapped at all: test codes, retired codes, free-text placeholders, administrative entries. \\
+SDO Submission -- send & The term is real and clinically meaningful, but no standard concept exists. It goes on the SDO export for OHDSI, CIHI or Infoway. \\
+SDO Submitted -- pending & A reviewer has sent it. Waiting for a future vocabulary release. \\
+\bottomrule
+\end{tabularx}
+
+\begin{tip}[Question or SDO?]
+\emph{Question} means ``we do not know what this is''. \emph{SDO} means ``we
+know exactly what this is, and the vocabulary has no concept for it''.
+\end{tip}
+
+% =====================================================================
+\chapter{Review}
+
+Every map change and status change goes to the review queue until a
+reviewer approves it.
+
+\section{For mappers: when work comes back}
+
+If a reviewer disagrees, they return the term to you with a comment. It shows
+in \ui{Returned to you} on \ui{Home}, and the grid filter \ui{Returned by
+reviewer} finds it.
+
+\begin{steps}
+  \item Open the term and read the reviewer's comment.
+  \item Fix the map or status. Add a comment if you disagree.
+  \item Save. The term goes back to the review queue.
+\end{steps}
+
+\section{For reviewers: the review queue}
+
+\screenshot{review}{\ui{Review}: terms with pending changes, filterable by area and age.}
+
+\begin{itemize}
+  \item \ui{Inspect} shows the term before and after: the last approved maps,
+        the current maps, and each pending change with who made it.
+  \item \ui{Approve} accepts all pending changes for the term. The current
+        maps become the new approved state.
+  \item \ui{Request changes} (inside \ui{Inspect}) returns the term to its
+        mapper. A comment is required: say what is wrong and what you expect.
+  \item Tick several rows and click \ui{Approve \ldots\ selected} to approve in
+        bulk. Only do this for changes you have actually checked.
+\end{itemize}
+
+\subsection{What to check}
+
+\begin{itemize}
+  \item The target means the same as the source (open it in \ui{Concepts} if
+        unsure).
+  \item The domain makes sense for the area.
+  \item The equivalence is honest.
+  \item Excluded terms really have no clinical value.
+  \item SDO terms really have no standard concept (search once yourself).
+  \item The decision matches how the team mapped similar terms.
+\end{itemize}
+
+Keep the queue short. Old changes are harder to judge and hold up releases.
+Use the \ui{Age} filter to find what has waited longest.
+
+\section{For reviewers: the impact report}
+
+OHDSI updates the vocabulary several times a year. Some concepts are
+retired or replaced. After each update, \ui{Impact} lists every map whose
+target is now \emph{deprecated}, \emph{non-standard} or \emph{missing}.
+
+\screenshot{impact}{\ui{Impact}: affected maps with the suggested replacement and the actions.}
+
+For each row:
+
+\begin{itemize}
+  \item If a replacement is suggested and it is right, click \ui{Remap to
+        \ldots}. The change is recorded in the term's history.
+  \item Otherwise click \ui{Send to Question}, so a mapper picks a new target.
+\end{itemize}
+
+Clear the list before the next release.
+
+\section{For reviewers: the team dashboard}
+
+\screenshot{team}{\ui{Team}: backlog and its age, returned work, questions, SDO numbers, active claims, and maps per mapper over 7 and 30 days.}
+
+\section{For reviewers: the SDO loop}
+
+\begin{steps}
+  \item Download \ui{SDO Submissions} from \ui{Home}.
+  \item Send each term to the right body: OHDSI for international gaps; CIHI
+        or Canada Health Infoway for Canadian content.
+  \item Set those terms to \emph{SDO Submitted -- pending}.
+  \item When a later vocabulary release adds the concept, map the term
+        normally.
+\end{steps}
+
+% =====================================================================
+\chapter{Importing Cerner extracts}
+
+\textbf{For importers.} Cerner produces a MappingReport extract for each area.
+Importing it updates the terms in COMET: new terms appear, usage counts
+update, and Cerner's own suggested concept is refreshed.
+
+\screenshot{import}{\ui{Import}: each area, its last import, whether an extract file is available, and whether it is newer than the last import (\textcolor{cometgold}{\ding{115}}).}
+
+\begin{steps}
+  \item Ask the COMET administrator to place the new extract on the server,
+        named exactly after the area, for example \code{Event.txt}.
+  \item Open \ui{Import}. The area shows the file's date, marked when it is
+        newer than the last import.
+  \item Click \ui{Import}. The import runs in the background; its progress and
+        result appear in the list of runs at the bottom.
+\end{steps}
+
+What an import does:
+
+\begin{itemize}
+  \item It matches each row to an existing term by its source codes.
+  \item It adds new terms (\emph{New in MR}), updates existing ones
+        (\emph{Still in MR}), and marks terms that are no longer in the
+        extract (\emph{Absent in latest MR}).
+  \item It never deletes maps or terms. A term that disappears from Cerner
+        keeps its map, marked \emph{Absent}.
+  \item It checks the file's header against the area. If the columns do not
+        match, the run fails with a message and nothing changes.
+\end{itemize}
+
+After an import, ask an administrator to refresh the mapping-mode
+candidates for that area.
+
+% =====================================================================
+\chapter{Exports}
+
+Download from the links on \ui{Home}. \ui{Export} in the menu downloads the
+live STCM straight away.
+
+\begin{tabularx}{\linewidth}{@{}P{0.22}L@{}}
+\toprule
+\thead{Export} & \thead{What it is} \\
+\midrule
+Export Maps (STCM) & All current maps in the OMOP \code{SOURCE\_TO\_CONCEPT\_MAP} format. \\
+Exclusions & Terms marked out of scope. \\
+SDO Submissions & Terms waiting for a new standard concept. \\
+Usagi & Maps in the format of OHDSI's Usagi tool, with equivalence. \\
+\bottomrule
+\end{tabularx}
+
+\begin{note}[Live maps change]
+The live STCM changes every time someone maps. The ETL uses a frozen
+\emph{release} that an administrator creates. If you need maps for an
+analysis, ask which release to use.
+\end{note}
+
+% =====================================================================
+\chapter{Tips and common mistakes}
+
+\section{Work smarter}
+
+\begin{itemize}
+  \item Work most-used first. The grid and mapping mode already sort that way.
+  \item Use mapping mode for volume and the editor for hard cases.
+  \item Shorten the search text to the key words: ``Lower extremity injury
+        (4), no deformity OC053'' $\rightarrow$ ``injury lower limb''.
+  \item Try a synonym or the British/American spelling if search finds
+        nothing; untick \ui{Standard} to see which non-standard concept matches
+        and what it maps to.
+  \item Use \emph{mapped elsewhere} to keep identical terms consistent.
+  \item Close the editor when you stop, so your claim does not block others.
+\end{itemize}
+
+\section{Avoid}
+
+\begin{itemize}
+  \item Mapping to a concept just because the words match. Check the domain and
+        the hierarchy.
+  \item Picking the first result without reading the others.
+  \item Excluding a term because it is hard. Use \emph{Question}.
+  \item Forcing a near miss instead of using \emph{SDO Submission}.
+  \item Bulk-applying a map from \emph{mapped elsewhere} without checking it.
+  \item Leaving non-obvious decisions without a comment.
+  \item Sharing your account. Every change is recorded under your name.
+\end{itemize}
+
+\section{Questions and answers}
+
+\textbf{Search finds nothing.} Use fewer words, choose \ui{All vocabularies},
+or untick \ui{Standard}. If a whole vocabulary seems empty, tell an
+administrator: it may not be loaded.
+
+\textbf{COMET will not save my map.} The concept is not standard or not
+valid. Use the replacement COMET offers.
+
+\textbf{A term I mapped shows up in Impact.} The vocabulary changed after you
+mapped it. A reviewer will remap it or send it back to you.
+
+\textbf{I cannot see Review / Import.} You do not have that role. Ask an
+administrator.
+
+\textbf{Someone else has the term open.} Pick another term. Claims expire after
+a few hours.
+
+% =====================================================================
+\appendix
+\chapter{Quick reference}
+
+\section{Mapping mode keys}
+
+\begin{center}
+\begin{tabular}{@{}ll@{\hspace{2.5em}}ll@{}}
+\key{1}--\key{9} & map candidate & \key{s} & SDO submission \\
+\key{e} & excluded & \key{k} & skip \\
+\key{q} & question & \key{/} & search \\
+\end{tabular}
+\end{center}
+
+\section{Glossary}
+
+\begin{tabularx}{\linewidth}{@{}P{0.25}L@{}}
+\toprule
+\thead{Term} & \thead{Meaning} \\
+\midrule
+Area (sheet) & A Cerner MappingReport category, such as \emph{Event}. \\
+Athena & OHDSI's source of the standardized vocabularies. \\
+CKI & Cerner concept identifier; sometimes points at a SNOMED, ICD-10 or Multum code. \\
+Claim & A short lock on a term while someone has it open. \\
+Concept id & The number that identifies an OMOP concept, such as 316866. \\
+Domain & The kind of concept: Condition, Measurement, Drug, Procedure, Observation \ldots \\
+Equivalence & How close the map is (equal, equivalent, wider, narrower, inexact). \\
+MappingReport (MR) & Cerner's export of source terms for one area. \\
+OMOP CDM & The common database structure that the ETL loads. \\
+Release & A frozen, named set of maps used by the ETL. \\
+SDO & Standards body (OHDSI, CIHI, Infoway) that can add new concepts. \\
+Standard concept & An OMOP concept allowed as a map target. \\
+STCM & \code{SOURCE\_TO\_CONCEPT\_MAP}: the table of maps the ETL uses. \\
+\bottomrule
+\end{tabularx}
+
+\end{document}

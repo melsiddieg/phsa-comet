@@ -1,0 +1,175 @@
+% COMET guide style — shared by the administrator and user guides.
+% Build: see docs/guides/README.md
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{comet-guide}
+
+% ---------- Fonts & encoding ----------
+\RequirePackage[T1]{fontenc}
+\RequirePackage[utf8]{inputenc}
+\RequirePackage{XCharter}
+\RequirePackage[scaled=0.90]{helvet}
+\RequirePackage[scaled=0.86]{beramono}
+\RequirePackage{microtype}
+\DisableLigatures[-]{family=tt*}   % keep -- as two hyphens in commands
+
+% ---------- Layout ----------
+\RequirePackage[a4paper,left=1.15in,right=1.15in,top=1.1in,bottom=1.15in,headsep=18pt]{geometry}
+\RequirePackage{xcolor}
+\RequirePackage[most]{tcolorbox}
+\RequirePackage{titlesec}
+\RequirePackage{titletoc}
+\RequirePackage{fancyhdr}
+\RequirePackage{booktabs}
+\RequirePackage{tabularx}
+\RequirePackage{longtable}
+\RequirePackage{xltabular}
+\RequirePackage{array}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds}
+\RequirePackage{enumitem}
+\RequirePackage{graphicx}
+\RequirePackage{float}
+\RequirePackage{parskip}
+\RequirePackage{listings}
+\RequirePackage{pifont}
+\RequirePackage[hidelinks]{hyperref}
+\RequirePackage{bookmark}
+
+% ---------- Brand palette ----------
+\definecolor{cometbrown}{HTML}{875503}
+\definecolor{cometgold}{HTML}{C28119}
+\definecolor{cometink}{HTML}{2B2B2B}
+\definecolor{cometnavy}{HTML}{202080}
+\definecolor{cometcream}{HTML}{FBF6EE}
+\definecolor{cometrule}{HTML}{E4D9C6}
+\definecolor{softgrey}{HTML}{6A6A6A}
+\definecolor{cometgreen}{HTML}{2E7D32}
+\definecolor{cometred}{HTML}{B3261E}
+\definecolor{codebg}{HTML}{F4F1EA}
+\color{cometink}
+
+% ---------- Body ----------
+\setlength{\parskip}{0.55em}
+\linespread{1.12}
+\setlist{leftmargin=1.4em,itemsep=2pt,topsep=3pt}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{1}
+
+% ---------- Headings ----------
+\titleformat{\chapter}[display]
+  {\sffamily\bfseries\color{cometbrown}}
+  {\large\color{cometgold}\MakeUppercase{Chapter}~\thechapter}
+  {4pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{-10pt}{22pt}
+\titleformat{\section}
+  {\sffamily\bfseries\Large\color{cometbrown}}{\thesection}{0.8em}{}
+\titleformat{\subsection}
+  {\sffamily\bfseries\large\color{cometnavy}}{\thesubsection}{0.8em}{}
+\titleformat{\subsubsection}
+  {\sffamily\bfseries\normalsize\color{cometink}}{}{0em}{}
+\titlespacing*{\section}{0pt}{1.6em}{0.5em}
+\titlespacing*{\subsection}{0pt}{1.2em}{0.35em}
+\titlespacing*{\subsubsection}{0pt}{0.9em}{0.2em}
+
+% ---------- Table of contents ----------
+\titlecontents{chapter}[0pt]{\addvspace{0.7em}\sffamily\bfseries\color{cometbrown}}
+  {\contentslabel[\thecontentslabel]{1.8em}}{}{\hfill\contentspage}
+\titlecontents{section}[1.8em]{\sffamily\small}
+  {\contentslabel[\thecontentslabel]{2.4em}}{}{\titlerule*[0.6pc]{.}\contentspage}
+
+% ---------- Running heads ----------
+\newcommand{\guidetitle}{COMET}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\fancyhead[L]{\sffamily\footnotesize\color{softgrey}\guidetitle}
+\fancyhead[R]{\sffamily\footnotesize\color{softgrey}\nouppercase{\leftmark}}
+\fancyfoot[C]{\sffamily\footnotesize\color{softgrey}\thepage}
+\fancypagestyle{plain}{\fancyhf{}\fancyfoot[C]{\sffamily\footnotesize\color{softgrey}\thepage}}
+
+% ---------- Code ----------
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\small, backgroundcolor=\color{codebg},
+  frame=single, framerule=0pt, framesep=6pt, xleftmargin=6pt, xrightmargin=6pt,
+  breaklines=true, breakatwhitespace=false, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, upquote=true, aboveskip=0.6em, belowskip=0.6em,
+  commentstyle=\color{softgrey}, morecomment=[l]{\#}, literate={~}{{\textasciitilde}}1,
+  postbreak=\mbox{\textcolor{softgrey}{$\hookrightarrow$}\space},
+}
+\lstnewenvironment{shell}{\lstset{style=shell}}{}
+% Inline code. Long paths may break after / and _ so they fit table cells.
+\ExplSyntaxOn
+\tl_new:N \l__comet_code_tl
+\NewDocumentCommand{\code}{m}{
+  \tl_set:Nn \l__comet_code_tl {#1}
+  \tl_replace_all:Nnn \l__comet_code_tl {/} {/\allowbreak}
+  \tl_replace_all:Nnn \l__comet_code_tl {\_} {\_\allowbreak}
+  \texttt{\small \tl_use:N \l__comet_code_tl}
+}
+\ExplSyntaxOff
+
+% ---------- Callouts ----------
+\newtcolorbox{note}[1][Note]{
+  enhanced, colback=cometcream, colframe=cometgold,
+  boxrule=0pt, leftrule=3pt, arc=1pt, left=9pt, right=9pt, top=6pt, bottom=6pt,
+  fonttitle=\sffamily\bfseries\small, coltitle=cometbrown, colbacktitle=cometcream,
+  title={#1}, attach title to upper, after title={\quad}, before skip=0.8em, after skip=0.8em}
+\newtcolorbox{warning}[1][Warning]{
+  enhanced, colback=cometred!5, colframe=cometred,
+  boxrule=0pt, leftrule=3pt, arc=1pt, left=9pt, right=9pt, top=6pt, bottom=6pt,
+  fonttitle=\sffamily\bfseries\small, coltitle=cometred, colbacktitle=cometred!5,
+  title={#1}, attach title to upper, after title={\quad}, before skip=0.8em, after skip=0.8em}
+\newtcolorbox{tip}[1][Tip]{
+  enhanced, colback=cometgreen!6, colframe=cometgreen,
+  boxrule=0pt, leftrule=3pt, arc=1pt, left=9pt, right=9pt, top=6pt, bottom=6pt,
+  fonttitle=\sffamily\bfseries\small, coltitle=cometgreen, colbacktitle=cometgreen!6,
+  title={#1}, attach title to upper, after title={\quad}, before skip=0.8em, after skip=0.8em}
+
+% ---------- Steps (numbered procedure) ----------
+\newlist{steps}{enumerate}{2}
+\setlist[steps,1]{label=\protect\stepbadge{\arabic*}, leftmargin=2.1em, itemsep=5pt, align=left}
+\setlist[steps,2]{label=\alph*., leftmargin=1.5em}
+\newcommand{\stepbadge}[1]{\tikz[baseline=(n.base)]\node[circle,fill=cometbrown,text=white,inner sep=1.4pt,minimum size=1.3em,font=\sffamily\bfseries\footnotesize](n){#1};}
+
+% ---------- Screenshots ----------
+\newcommand{\screenshot}[3][\linewidth]{%
+  \begin{figure}[H]\centering
+  \fcolorbox{cometrule}{white}{\includegraphics[width=\dimexpr#1-2\fboxsep-2\fboxrule\relax]{img/#2}}
+  \caption{#3}\label{fig:#2}
+  \end{figure}}
+\RequirePackage[font={small,sf},labelfont={bf,color=cometbrown},skip=6pt]{caption}
+
+% ---------- UI labels, keys, checklist ----------
+\newcommand{\ui}[1]{\textsf{\textbf{#1}}}
+\DeclareRobustCommand{\key}[1]{\tikz[baseline=(k.base)]\node[draw=softgrey,rounded corners=1.5pt,fill=codebg,inner sep=2pt,font=\ttfamily\footnotesize](k){#1};}
+\newcommand{\todo}{\ding{113}}
+\DeclareRobustCommand{\role}[1]{\tikz[baseline=(r.base)]\node[rounded corners=2pt,fill=cometnavy!12,text=cometnavy,inner sep=2pt,font=\sffamily\bfseries\scriptsize](r){#1};}
+
+% ---------- Tables ----------
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1\linewidth}}
+\newcommand{\thead}[1]{\sffamily\bfseries\small\color{cometbrown}#1}
+
+% ---------- Title page ----------
+\newcommand{\cometcover}[4]{% title, subtitle, audience, version
+  \begin{titlepage}
+  \begin{tikzpicture}[remember picture,overlay]
+    \fill[cometbrown] (current page.north west) rectangle ([yshift=-9.5cm]current page.north east);
+    \fill[cometgold] ([yshift=-9.5cm]current page.north west) rectangle ([yshift=-9.8cm]current page.north east);
+    \node[anchor=north west,text=white,font=\sffamily\bfseries\itshape\fontsize{54}{58}\selectfont]
+      at ([xshift=2.2cm,yshift=-2.6cm]current page.north west) {COMET};
+    \node[anchor=north west,text=cometcream,font=\sffamily\large,text width=15cm,align=left]
+      at ([xshift=2.25cm,yshift=-4.7cm]current page.north west) {Central Online Mapping and Export Tool};
+    \node[anchor=north west,text=white,font=\sffamily\bfseries\fontsize{28}{32}\selectfont,text width=16cm,align=left]
+      at ([xshift=2.2cm,yshift=-6.2cm]current page.north west) {#1};
+    \node[anchor=north west,text=cometink,font=\sffamily\Large,text width=16cm,align=left]
+      at ([xshift=2.2cm,yshift=-11.2cm]current page.north west) {#2};
+    \node[anchor=north west,text=softgrey,font=\sffamily,text width=16cm,align=left]
+      at ([xshift=2.2cm,yshift=-13.4cm]current page.north west) {#3};
+    \node[anchor=south west,text=softgrey,font=\sffamily\small,text width=16cm,align=left]
+      at ([xshift=2.2cm,yshift=2.2cm]current page.south west) {#4};
+  \end{tikzpicture}
+  \end{titlepage}}
+
+\endinput

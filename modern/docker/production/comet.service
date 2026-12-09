@@ -5,7 +5,13 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now comet
 #
-# Edit WorkingDirectory below if you cloned somewhere else.
+# Edit the /opt/comet paths below if you cloned somewhere else.
+#
+# The unit calls the `comet` wrapper, so it uses the same compose files as
+# your manual commands: compose.yaml plus the COMET_OVERLAY set in
+# .env.production (default: caddy). Calling `docker compose -f compose.yaml`
+# directly would treat the Caddy container as an orphan, and
+# `--remove-orphans` would delete it at every boot.
 #
 # Note: services already carry `restart: unless-stopped`, so Docker restarts
 # them after a reboot on its own. This unit adds ordered start/stop, brings
@@ -26,9 +32,9 @@ WorkingDirectory=/opt/comet/modern
 # Compose pulls/builds can take minutes on first boot.
 TimeoutStartSec=0
 
-ExecStart=/usr/bin/docker compose -f docker/production/compose.yaml --env-file .env.production up -d --remove-orphans
-ExecStop=/usr/bin/docker compose -f docker/production/compose.yaml --env-file .env.production down
-ExecReload=/usr/bin/docker compose -f docker/production/compose.yaml --env-file .env.production up -d --remove-orphans
+ExecStart=/opt/comet/modern/docker/production/comet up -d --remove-orphans
+ExecStop=/opt/comet/modern/docker/production/comet down
+ExecReload=/opt/comet/modern/docker/production/comet up -d --remove-orphans
 
 [Install]
 WantedBy=multi-user.target

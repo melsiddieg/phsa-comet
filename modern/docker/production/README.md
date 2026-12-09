@@ -46,13 +46,13 @@ $EDITOR .env.production                              # set APP_KEY, APP_URL,
                                                      # HTTP_PORT=127.0.0.1:8080
 
 # --- 3. build + start with TLS ----------------------------------------
-alias comet='docker compose -f docker/production/compose.yaml -f docker/production/compose.caddy.yaml --env-file .env.production'
+sudo ln -sf "$PWD/docker/production/comet" /usr/local/bin/comet   # `comet` from anywhere
 comet build
 comet up -d
 comet ps                                             # migrate should show exited (0)
 
 # --- 4. first admin ----------------------------------------------------
-comet exec app php artisan db:seed --force           # admin@comet.local / change-me-now
+comet exec app php artisan db:seed --force           # admin@comet.local / change-me-now (must change at first sign-in)
 
 # --- 5. verify ---------------------------------------------------------
 curl -I https://comet.example.org/up                 # expect 200
@@ -62,7 +62,8 @@ sudo cp docker/production/comet.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now comet
 ```
 
-Then change the break-glass password, configure SSO, and work the
+Then sign in and set your own admin password (COMET asks for it), add the team
+as local accounts (see `docs/local-accounts.md`), configure SSO, and work the
 [security checklist](#security-checklist) before loading real data.
 </details>
 
@@ -361,20 +362,42 @@ docker compose -f docker/production/compose.yaml --env-file .env.production \
 ```
 
 This creates the break-glass admin `admin@comet.local` / `change-me-now`.
-**Log in and change that password immediately**, then move to Entra SSO and
-set `AUTH_LOCAL_LOGIN=0`.
+Running the seeder again never changes an existing admin. Sign in with
+`AUTH_LOCAL_LOGIN=1`: COMET makes you choose a new password before anything
+else.
+
+Until Entra SSO is ready, the team uses **local accounts**, which the admin
+creates on the Users screen. Step-by-step instructions for admins and team
+members are in [`../../docs/local-accounts.md`](../../docs/local-accounts.md).
 
 ---
 
-### Shell shortcut
+### The `comet` wrapper
 
-The full command is long. Define it once per session:
+Every command below is written as `comet ...`. That is the wrapper shipped in
+this directory — it supplies the `-f` files and `--env-file` for you, so the
+documented commands work verbatim:
 
 ```bash
-alias comet='docker compose -f docker/production/compose.yaml --env-file .env.production'
+./docker/production/comet ps
 ```
 
-The rest of this README uses `comet` to mean exactly that.
+Install it once so it works from any directory:
+
+```bash
+sudo ln -sf /opt/comet/modern/docker/production/comet /usr/local/bin/comet
+comet ps
+```
+
+It picks the overlay from `COMET_OVERLAY` in `.env.production`
+(`caddy` by default — also `proxy`, `broadsea`, or `none`), so you never pass
+`-f` by hand. See what it would run with `COMET_DEBUG=1 comet ps`.
+
+> Prefer a plain alias? This is equivalent, but must be redefined every login:
+>
+> ```bash
+> alias comet='docker compose -f docker/production/compose.yaml -f docker/production/compose.caddy.yaml --env-file .env.production'
+> ```
 
 ---
 
@@ -427,21 +450,179 @@ docker compose -f docker/production/compose.yaml \
 > re-issuing repeatedly hits Let's Encrypt rate limits (5 duplicate
 > certificates per week).
 
-Because the overlay is a second `-f`, every later command needs both files.
-Fold that into the alias:
+The `comet` wrapper includes this overlay automatically while
+`COMET_OVERLAY=caddy` (the default), so later commands need no extra `-f`.
 
-```bash
-alias comet='docker compose -f docker/production/compose.yaml -f docker/production/compose.caddy.yaml --env-file .env.production'
-```
-
-**4. Verify end to end.** The container's nginx already honours
-`X-Forwarded-*`, so Laravel emits correct `https://` links once Caddy sets
-them:
+**4. Verify end to end.** Caddy talks to the app over plain HTTP inside the
+Docker network and passes the original scheme in `X-Forwarded-Proto`. The app
+trusts that header (`trustProxies` in `bootstrap/app.php`), so it builds
+`https://` links and marks the session cookie `Secure`:
 
 ```bash
 curl -I https://comet.example.org/up      # expect 200
 ```
 
+
+### Temporary HTTP-only mode
+
+While waiting for a certificate you can run without TLS. **Testing only** —
+credentials and session cookies cross the network in clear text, so do not
+load real data or expose it beyond a trusted network.
+
+In `.env.production`:
+
+```bash
+COMET_OVERLAY=none                    # skip Caddy entirely
+HTTP_PORT=80                          # or 8080; see the note below
+APP_URL=http://comet.your-host        # must match how you browse to it
+AUTH_LOCAL_LOGIN=1                    # REQUIRED - see below
+```
+
+```bash
+comet up -d
+comet exec app php artisan db:seed --force     # if not already seeded
+```
+
+Then browse to `http://comet.your-host` and sign in with
+`admin@comet.local` / `change-me-now`.
+
+> **`AUTH_LOCAL_LOGIN=1` is required.** The template ships `0`, which makes
+> the break-glass login return **404** — with SSO not yet configured you
+> would have no way in at all.
+
+> **`HTTP_PORT` and the host.** `HTTP_PORT=80` is simplest: no port appears in
+> URLs. On another port, keep `APP_URL` in sync (`http://host:8080`) or links
+> and redirects will point at the wrong place. Do **not** leave `HTTP_PORT` on
+> `127.0.0.1:...` here — that only listens on loopback and is unreachable from
+> a browser on another machine.
+
+Switching back once the certificate arrives:
+
+```bash
+COMET_OVERLAY=caddy
+HTTP_PORT=127.0.0.1:8080
+APP_URL=https://comet.your-host
+COMET_TLS=tls /etc/caddy/certs/tls.crt /etc/caddy/certs/tls.key
+AUTH_LOCAL_LOGIN=0                    # once Entra SSO works
+```
+
+---
+
+### When ACME is blocked: use your own certificate
+
+On restricted networks Caddy cannot reach the certificate authorities:
+
+```
+tls.obtain  could not get certificate from issuer
+  ... acme.zerossl.com ...: read: connection reset by peer
+  ... acme-v02.api.letsencrypt.org ...: read: connection reset by peer
+```
+
+Caddy keeps retrying for 30 days and the site stays on HTTP. Use a certificate
+from your organisation's PKI instead. The steps below use `comet.phsa.ca`.
+
+**1. Prepare the files.** If you have a PEM bundle and a key (for example
+`all.pem` and `comet.key`), copy both into `docker/production/certs/` and run
+the helper:
+
+```bash
+cd /opt/comet/modern/docker/production/certs
+./prepare.sh all.pem comet.key
+```
+
+It writes `tls.crt` and `tls.key`, and it:
+
+- asks for the key passphrase if there is one, and writes the key unencrypted
+  (Caddy cannot read an encrypted key)
+- puts the certificates in the order Caddy needs — server → intermediate →
+  root — whatever order they are in `all.pem`
+- checks that the key matches, the certificate covers `COMET_DOMAIN`, and it
+  has not expired
+- writes nothing if any check fails
+
+Then skip to step 3. The manual steps below are for other formats.
+
+Caddy needs two files in `docker/production/certs/`:
+
+| File | Contents |
+|---|---|
+| `tls.crt` | server certificate **first**, then the intermediate(s) |
+| `tls.key` | private key, unencrypted |
+
+If you received a Windows `.pfx` / `.p12` bundle, convert it:
+
+```bash
+cd /opt/comet/modern/docker/production/certs
+openssl pkcs12 -legacy -in comet.pfx -clcerts -nokeys | openssl x509 -out server.crt
+openssl pkcs12 -legacy -in comet.pfx -cacerts -nokeys | sed -n '/BEGIN/,/END/p' > chain.crt
+openssl pkcs12 -legacy -in comet.pfx -nocerts -nodes | openssl pkey -out tls.key
+cat server.crt chain.crt > tls.crt
+chmod 600 tls.key
+```
+
+Each command asks for the `.pfx` password. `-legacy` is needed on OpenSSL 3
+for most Windows exports; without it you get
+`unsupported ... RC2-40-CBC`. On OpenSSL 1.1 (Ubuntu 20.04) drop `-legacy`.
+
+If you received separate files instead:
+
+```bash
+cat comet.phsa.ca.crt intermediate.crt > tls.crt
+cp comet.phsa.ca.key tls.key && chmod 600 tls.key
+```
+
+**2. Check the files before using them:**
+
+```bash
+openssl x509 -in tls.crt -noout -ext subjectAltName   # must list comet.phsa.ca
+openssl x509 -in tls.crt -noout -dates                # notAfter in the future
+openssl x509 -in tls.crt -noout -subject              # the SERVER cert, not the CA
+grep -c 'BEGIN CERTIFICATE' tls.crt                   # 2 or more = chain included
+[ "$(openssl x509 -in tls.crt -noout -pubkey)" = "$(openssl pkey -in tls.key -pubout)" ] \
+  && echo "key matches certificate" || echo "KEY DOES NOT MATCH"
+```
+
+A missing intermediate still works in some browsers but fails in others and in
+`curl`, so do not skip the chain count.
+
+**3. Configure** `.env.production`:
+
+```bash
+COMET_OVERLAY=caddy
+COMET_DOMAIN=comet.phsa.ca
+APP_URL=https://comet.phsa.ca
+HTTP_PORT=127.0.0.1:8080
+COMET_TLS=tls /etc/caddy/certs/tls.crt /etc/caddy/certs/tls.key
+ACME_EMAIL=ops@phsa.ca        # still required by compose; not used with your own cert
+```
+
+**4. Rebuild and restart:**
+
+```bash
+comet build
+comet up -d
+comet ps                      # app/queue healthy, caddy running
+```
+
+**5. Verify from another machine:**
+
+```bash
+curl -sI https://comet.phsa.ca/up | head -1          # HTTP/2 200
+curl -sI http://comet.phsa.ca/ | grep -i location    # 308 to https://
+openssl s_client -connect comet.phsa.ca:443 -servername comet.phsa.ca </dev/null 2>/dev/null \
+  | grep -E 'subject=|issuer=|Verify return code'    # your cert, return code 0
+```
+
+`Verify return code` other than `0` usually means the chain is incomplete, or
+the machine you test from does not trust your organisation's root CA.
+
+For internal testing only, `COMET_TLS=tls internal` makes Caddy issue its own
+certificate. Browsers warn on every visit, so do not use it for real users.
+
+> **Check `COMET_DOMAIN` first.** If Caddy logs a certificate error for
+> `comet.example.org`, the template placeholder was never replaced.
+
+---
 
 ## Run at boot (systemd)
 
@@ -457,8 +638,14 @@ systemctl status comet --no-pager
 ```
 
 The unit assumes the repo is at **`/opt/comet`**. If you cloned elsewhere,
-edit `WorkingDirectory=` before enabling it. To include the TLS overlay, add
-`-f docker/production/compose.caddy.yaml` to the `ExecStart`/`ExecStop` lines.
+edit the `/opt/comet` paths in it before enabling it. It runs the `comet`
+wrapper, so it picks up the same overlay (`COMET_OVERLAY` in
+`.env.production`) as your manual commands; there is nothing extra to add for
+TLS.
+
+Docker itself must also start at boot. Ubuntu's package enables it by
+default; check with `systemctl is-enabled docker`, and if it says `disabled`,
+run `sudo systemctl enable docker`.
 
 Verify it really survives a reboot — do this once, before go-live:
 
@@ -491,6 +678,7 @@ the image). Full list in `.env.production.example`.
 | `LOG_LEVEL` | `warning` | `debug` is noisy and may log sensitive values |
 | `COMET_IMAGE` | `comet:latest` | Point at a registry tag to skip local builds |
 | `VOCAB_DATA_DIR` | `../../../vocab_data` | Host dir with Athena CSVs; relative to `docker/production/` |
+| `MR_DATA_DIR` | `../../../public/mr_data` | Host dir with Cerner MappingReport extracts for the Import screen |
 | `PG_PASSWORD_FILE` | `../../../secrets/pg_app_pw.txt` | Relative to `docker/production/` |
 
 > **Relative paths resolve from the compose file's directory**
@@ -523,9 +711,15 @@ comet up -d          # recreates only what changed
 2. Load it — staged tables plus an atomic swap, so the app stays live:
 
 ```bash
-comet exec app php artisan comet:load-vocab /var/www/vocab_data/<dir> --by="you"
+comet exec app php artisan comet:load-vocab /vocab_data/<dir> --by="you"
 comet exec app php artisan comet:vocab-status --search="hypertension"
 ```
+
+The path is `/vocab_data/...`, **not** `/var/www/vocab_data/...`. The loader
+uses Postgres server-side `COPY`, so Postgres opens the files, and the `db`
+container mounts the directory at `/vocab_data`. The `app` container sees the
+same files at `/var/www/vocab_data`, which is the path the CIHI converters
+below use, because they run in PHP.
 
 Sizing: a full multi-vocabulary load needs **tens of GB** in the `pg_data`
 volume. Check free space first.
@@ -540,17 +734,56 @@ comet exec app php artisan comet:convert-cihi-maps --help
 These emit `*_CUSTOM.csv` files into `vocab_data/`, loaded with the same
 `comet:load-vocab` command.
 
-### Source terms
+### Source terms: migrate from the legacy app (do this first)
 
-From the legacy MySQL database (needs network reachability to it):
+A new COMET database has **no Cerner areas** (sheets). The area definitions —
+names, allowed vocabularies, OMOP domains, attribute columns — come only from
+the legacy database, together with the source terms, the maps and their
+history. So the first data step on a new server is always the legacy import.
 
-```bash
-comet exec app php artisan comet:migrate-legacy --fresh
-comet exec app php artisan comet:verify-parity
-```
+1. **Get a fresh dump of the legacy database.** Freeze mapping in the legacy
+   app first, so nothing changes after the dump. A phpMyAdmin export or
+   `mysqldump --single-transaction shaye067_phsa_db > legacy.sql` both work.
+   Copy it to the server, e.g. `/opt/comet/db/init/legacy.sql` (git-ignored).
+2. **Set the legacy settings in `.env.production`:**
+   ```bash
+   LEGACY_DB_PASSWORD=<any random value>
+   LEGACY_DUMP=../../../db/init/legacy.sql      # relative to docker/production/
+   ```
+   Then run `comet up -d` so the app containers pick up the password. The
+   app caches its config at start, so `comet exec -e ...` does not work here.
+3. **Start a temporary MySQL with the dump** (on the COMET network):
+   ```bash
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production up -d
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production logs -f
+   ```
+   Wait until the log shows `ready for connections` **after** the
+   `running /docker-entrypoint-initdb.d/01-legacy.sql` line. A 50 MB dump takes
+   a minute or two.
+4. **Import and check:**
+   ```bash
+   comet exec app php artisan comet:migrate-legacy
+   comet exec app php artisan comet:verify-parity
+   ```
+   `verify-parity` must report 0 maps only in legacy and 0 only in modern.
+   To repeat the import from scratch, add `--fresh`. It **deletes** all
+   areas, terms, maps, audits and releases in COMET first, so never use it
+   after the team has started mapping in COMET.
+5. **Remove the temporary MySQL and the settings:**
+   ```bash
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production down -v
+   ```
+   Delete the `LEGACY_*` lines from `.env.production`, run `comet up -d`,
+   and delete the dump file from the server.
 
-Or import Cerner MappingReport files through the **Import** screen in the UI
-(requires the importer role).
+### Source terms: new Cerner extracts
+
+After the legacy import, refresh an area from a newer Cerner MappingReport
+extract through the **Import** screen (importer role). Put each extract in
+`MR_DATA_DIR` (default `public/mr_data/` at the repo root), named exactly
+after the area, e.g. `Event.txt` for the area *Event*. The Import screen shows
+which areas have a file and whether it is newer than the last import. The
+`queue` container runs the import, so it must be healthy.
 
 ### Precompute mapping candidates
 
@@ -660,7 +893,8 @@ Before handling real patient-derived data:
 - [ ] `secrets/pg_app_pw.txt` is `chmod 600` and not in git
 - [ ] `.env.production` is `chmod 600` and not in git
 - [ ] TLS terminating in front; `HTTP_PORT` bound to `127.0.0.1`
-- [ ] Break-glass password changed from `change-me-now`
+- [ ] Break-glass password changed from `change-me-now` (COMET enforces this at first sign-in)
+- [ ] Local accounts disabled, and `AUTH_LOCAL_LOGIN=0`, once everyone signs in with Entra
 - [ ] Entra SSO configured and `AUTH_LOCAL_LOGIN=0`
 - [ ] Postgres and Redis ports **not** published to the host (they are not, by default)
 - [ ] Nightly backups running, and a restore actually tested
@@ -686,54 +920,33 @@ git status --short   # no .env.production, no secrets/, no dumps
 pulls images (and honours its own proxy config), but build containers get a
 plain container network and do **not** inherit the daemon's proxy settings. On
 a locked-down corporate or health-authority network the base images therefore
-pull fine while the build dies at:
+pull fine while the build dies fetching packages:
 
 ```
-RUN apk add --no-cache icu-dev libzip-dev postgresql-dev linux-headers git unzip
-... did not complete successfully: exit code: 6
+RUN apt-get update && apt-get install -y --no-install-recommends libicu-dev ...
+... Could not resolve 'deb.debian.org'   /   certificate verification failed
 ```
 
-apk's exit code is the number of packages it could not resolve — **6 of 6**,
-i.e. it reached no repository at all.
-
-**Confirm it in one command:**
+**Confirm in one command** — this is also the check to run *before* changing
+anything:
 
 ```bash
-docker run --rm alpine:3 sh -c 'apk update && echo NETWORK-OK'
+docker run --rm debian:bookworm-slim sh -c 'apt-get update >/dev/null && echo MIRROR-OK'
 ```
 
-`NETWORK-OK` means the network is fine and the failure was transient — just
-rebuild. Otherwise the warning text tells you which fix you need:
+`MIRROR-OK` means package downloads work and the build will succeed.
+Otherwise pick a fix below by the error text.
 
-| Warning contains | Cause | Fix |
-|---|---|---|
-| `TLS: unspecified error` | **TLS-inspecting proxy** — its certificate is not trusted inside containers | [Fix 1](#fix-1--switch-apk-to-plain-http-fastest-and-safe) or [Fix 2](#fix-2--trust-the-inspecting-proxys-ca) |
-| `DNS: ... error` | container DNS cannot resolve | [Fix 4](#fix-4--fix-dns-for-containers) |
-| `temporary error` / timeouts | egress needs a proxy | [Fix 3](#fix-3--forward-your-proxy-into-the-build) |
-| `HTTP 503` after `APK_HTTP=1` | proxy refuses plain HTTP too — both routes blocked | [Fix 5](#fix-5--do-not-build-on-the-server-guaranteed) |
+> **Note on base images.** This image is Debian-based partly for this reason:
+> some networks block Alpine's `dl-cdn.alpinelinux.org` while permitting
+> `deb.debian.org`. See [`BASE-IMAGE.md`](BASE-IMAGE.md).
 
-### Fix 1 — switch apk to plain HTTP (fastest, and safe)
+### Fix 1 — trust the inspecting proxy's CA
 
-The quickest way past TLS interception is to stop using TLS for package
-downloads:
-
-```bash
-APK_HTTP=1 comet build
-```
-
-**This does not weaken package integrity.** apk verifies every index and
-package against the Alpine signing keys in `/etc/apk/keys`; TLS provides
-confidentiality, not authenticity, for apk. Dropping to HTTP only reveals
-*which* packages are fetched — it cannot let an attacker substitute one.
-(Everything else in the stack still uses TLS normally.)
-
-You will see `>> apk switched to plain HTTP` early in the build.
-
-### Fix 2 — trust the inspecting proxy's CA
-
-Cleaner if your network also blocks plain HTTP. `docker pull` works because
-the **daemon** uses the host trust store, which has the corporate root;
-containers ship their own bundle, which does not.
+The common case on corporate networks. `docker pull` works because the
+**daemon** uses the host trust store, which has the corporate root;
+containers ship their own bundle, which does not — so TLS to the package
+mirror fails inside the build.
 
 ```bash
 # reuse the host bundle — it already works, so it contains the root
@@ -742,21 +955,18 @@ cp /etc/ssl/certs/ca-certificates.crt docker/production/ca-certs/host-bundle.crt
 comet build
 ```
 
-You should see `>> Added corporate CA(s) to /etc/ssl/certs/ca-certificates.crt`.
-The directory is git-ignored, so the certificate stays out of the repo. Full
-notes: [`ca-certs/README.md`](ca-certs/README.md).
+The build runs `update-ca-certificates` and logs
+`>> Added corporate CA(s) to the system trust store`. The directory is
+git-ignored, so the certificate stays out of the repo. Full notes:
+[`ca-certs/README.md`](ca-certs/README.md).
 
-> **Why the image sets `SSL_CERT_FILE`:** apk-tools 3 reads the
-> `/etc/ssl/certs` *directory* (hashed certs), not the bundle file — so
-> appending to the bundle alone has no effect. The Dockerfile therefore also
-> sets `SSL_CERT_FILE` to that bundle, which apk honours. The same variable
-> makes the corporate CA available to PHP at runtime, which matters if Entra
-> SSO also traverses the inspecting proxy.
+This also puts the corporate CA in front of PHP at runtime, which matters if
+Entra SSO traverses the same inspecting proxy.
 
-### Fix 3 — forward your proxy into the build
+### Fix 2 — forward your proxy into the build
 
-`compose.yaml` already passes `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`
-through as build args. Export them and rebuild:
+`compose.yaml` passes `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` through as
+build args. Export them and rebuild:
 
 ```bash
 export HTTPS_PROXY=http://proxy.internal:3128
@@ -772,14 +982,16 @@ systemctl show docker --property=Environment
 cat /etc/systemd/system/docker.service.d/*.conf 2>/dev/null
 ```
 
-### Fix 4 — fix DNS for containers
+### Fix 3 — fix DNS for containers
 
-If the failure is DNS rather than a proxy, give the daemon resolvers that work:
+If the failure is name resolution rather than TLS, give the daemon resolvers
+that work:
 
 ```bash
 echo '{ "dns": ["10.0.0.10", "1.1.1.1"] }' | sudo tee /etc/docker/daemon.json
 sudo systemctl restart docker
 ```
+
 
 ### Fix 5 — do not build on the server (guaranteed)
 
@@ -1082,12 +1294,14 @@ docker compose -f docker/production/compose.yaml \
 | `exec format error` | image built for another CPU arch | rebuild on the target arch or use `--platform` |
 | 502 from the reverse proxy | app still booting | `comet logs app`; health has a 30s start period |
 | `SQLSTATE[08006] connection refused` | db not healthy yet | `comet ps`; app waits on the healthcheck |
-| Vocabulary load finds no files | `VOCAB_DATA_DIR` wrong | it is relative to `docker/production/`; verify with `comet exec app ls /var/www/vocab_data` |
+| Vocabulary load finds no files | wrong path, or `VOCAB_DATA_DIR` wrong | pass `/vocab_data/<dir>` (the path inside the **db** container); check with `comet exec db ls /vocab_data` |
+| `comet:migrate-legacy`: cannot reach the legacy database | temporary MySQL not running or still loading, or `LEGACY_DB_PASSWORD` set after `comet up` | see *Source terms: migrate from the legacy app*; run `comet up -d` after editing `.env.production` |
+| Import screen: "No data file found" | extract missing or misnamed | file must be `MR_DATA_DIR/<area name>.txt`; check with `comet exec app ls /var/www/mr_data` |
 | Jobs queue but never run | worker down | `comet ps queue`, `comet logs queue` |
 | Disk full during vocab load | Athena data is large | free space or move the Docker data root |
 | `docker compose` → "is not a docker command" | Compose v2 plugin missing (common on 20.04) | install `docker-compose-plugin`; v1 `docker-compose` will not work |
-| Build fails: `apk add ... exit code: 6` | the build container cannot reach `dl-cdn.alpinelinux.org` — apk's exit code is the **number of packages it could not resolve** (6 = all of them) | see [Building on a restricted network](#building-on-a-restricted-network) |
-| `apk ... TLS: unspecified error` | TLS-inspecting proxy; its CA is not trusted inside containers | rebuild with `APK_HTTP=1`, or drop the CA into `docker/production/ca-certs/` |
+| Build fails fetching packages (`apt-get`) | build container cannot reach `deb.debian.org` | see [Building on a restricted network](#building-on-a-restricted-network) |
+| `certificate verification failed` during build | TLS-inspecting proxy; its CA is not trusted inside containers | drop the CA into `docker/production/ca-certs/` and rebuild |
 | `permission denied ... docker.sock` | user not in the `docker` group | `sudo usermod -aG docker $USER`, then log out and back in |
 | Caddy: "no acme server" / challenge fails | DNS not pointing at the VM, or 80/443 blocked | `dig +short $COMET_DOMAIN`; open 80 **and** 443 |
 | `port is already allocated` on 80/443 | something else owns the port | do not use the Caddy overlay — see [Alternative environments](#alternative-environments) |
@@ -1098,6 +1312,14 @@ docker compose -f docker/production/compose.yaml \
 | Traefik 404s on the COMET hostname | DNS/host header not matching `COMET_DOMAIN` | `curl -H 'Host: comet.example.org' http://<vm-ip>/up` to test past DNS |
 | COMET loads but buttons/tables do nothing | served under a **path prefix** — Livewire posts to `/livewire/update` at the root | use a dedicated hostname, not `/comet` |
 | Caddy loops re-issuing certificates | `caddy_data` volume was deleted | restore/keep the volume; Let's Encrypt rate-limits duplicates |
+| Caddy: ACME `connection reset by peer` | network blocks the certificate authorities | supply your own cert — see [When ACME is blocked](#when-acme-is-blocked-use-your-own-certificate) |
+| Caddy requests a cert for `comet.example.org` | `COMET_DOMAIN` still the template placeholder | set it to your real hostname |
+| Login page 404s on submit | `AUTH_LOCAL_LOGIN=0` disables break-glass login | set it to `1` until SSO works |
+| Buttons and forms do nothing; browser console shows `livewire.min.js` 404 | image predates the nginx fix: the static-file rule answered 404 for Livewire's script | `git pull && comet build && comet up -d` |
+| Forgot the only admin password | — | `comet exec app php artisan comet:reset-password admin@comet.local` prints a temporary one |
+| Redirects drop the port (`http://host/` instead of `http://host:8080/`) | fixed — nginx now passes `$http_host` | rebuild the image if you predate this fix |
+| Behind Caddy, links and redirects use `http://` | image predates `trustProxies` | `comet build && comet up -d`; check `comet exec app grep -c trustProxies bootstrap/app.php` prints `1` |
+| `openssl pkcs12 ... unsupported ... RC2-40-CBC` | old Windows `.pfx` on OpenSSL 3 | add `-legacy` |
 | Site loads over HTTP but links say `http://` | `APP_URL` still `http://`, or proxy not sending `X-Forwarded-Proto` | fix `APP_URL`, then `comet up -d` |
 | `systemctl status comet` fails after reboot | wrong `WorkingDirectory` in the unit | edit `/etc/systemd/system/comet.service`, `daemon-reload` |
 

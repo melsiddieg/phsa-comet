@@ -1,0 +1,41 @@
+# COMET — temporary legacy MySQL, for the one-time import at cutover.
+#
+# Loads a mysqldump of the legacy app into a throwaway MySQL 8.4 container on
+# the COMET network, so `comet:migrate-legacy` can read it. It is a separate
+# compose project: start it after the main stack, remove it after the import.
+#
+#   cd /opt/comet/modern
+#   comet up -d                                   # main stack first (creates the network)
+#   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production up -d
+#   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production logs -f
+#       # wait for "ready for connections" after the dump has loaded
+#   comet exec app php artisan comet:migrate-legacy
+#   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production down -v
+#
+# Needs LEGACY_DB_PASSWORD in .env.production (any value; the app containers
+# get the same value, so run `comet up -d` after setting it).
+name: comet-legacy
+
+services:
+  legacy-db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${LEGACY_DB_DATABASE:-shaye067_phsa_db}
+      MYSQL_USER: ${LEGACY_DB_USERNAME:-comet_app}
+      MYSQL_PASSWORD: ${LEGACY_DB_PASSWORD:?set LEGACY_DB_PASSWORD in .env.production}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    command: ["--skip-log-bin", "--innodb-flush-log-at-trx-commit=2"]
+    volumes:
+      - legacy_data:/var/lib/mysql
+      # A plain .sql dump (mysqldump or phpMyAdmin export). Loaded once, on the
+      # first start of an empty volume.
+      - ${LEGACY_DUMP:-../../../db/init/shaye067_phsa_db1.sql}:/docker-entrypoint-initdb.d/01-legacy.sql:ro
+    networks: [comet]
+
+volumes:
+  legacy_data: {}
+
+networks:
+  comet:
+    external: true
+    name: comet_comet
