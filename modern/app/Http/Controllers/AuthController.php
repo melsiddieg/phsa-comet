@@ -6,6 +6,7 @@ use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
@@ -25,17 +26,25 @@ class AuthController extends Controller
     {
         $azureUser = Socialite::driver('azure')->user();
 
-        $user = User::firstOrCreate(
-            ['entra_oid' => $azureUser->getId()],
-            [
-                // JIT provisioning: account exists but carries NO roles until a
-                // portal admin grants them - access stays with the data team.
+        $user = User::where('entra_oid', $azureUser->getId())->first()
+            ?? $this->linkLocalAccount($azureUser);
+
+        if (! $user) {
+            // email is unique, so a clash here would otherwise be a 500.
+            if (User::whereRaw('lower(email) = ?', [Str::lower((string) $azureUser->getEmail())])->exists()) {
+                return redirect()->route('login')->withErrors(['auth' => 'Another COMET account already uses this email address. Ask a COMET admin to fix it.']);
+            }
+
+            // JIT provisioning: account exists but carries NO roles until a
+            // portal admin grants them - access stays with the data team.
+            $user = User::create([
+                'entra_oid' => $azureUser->getId(),
                 'name' => $azureUser->getName() ?: $azureUser->getNickname() ?: $azureUser->getEmail(),
                 'email' => $azureUser->getEmail(),
                 'auth_source' => 'entra',
                 'enabled' => true,
-            ]
-        );
+            ]);
+        }
 
         if (! $user->enabled) {
             return redirect()->route('login')->withErrors(['auth' => 'This account is disabled.']);
@@ -53,6 +62,47 @@ class AuthController extends Controller
         $request->session()->regenerate();
 
         return redirect()->intended(route('home'));
+    }
+
+    /**
+     * First Microsoft sign-in of someone who already has a local account with
+     * the same email: turn that account into an Entra account instead of
+     * creating a second one. It keeps its roles and its enabled flag, so a
+     * disabled local account stays disabled. Its local password is removed.
+     */
+    private function linkLocalAccount(\Laravel\Socialite\Contracts\User $azureUser): ?User
+    {
+        $email = Str::lower((string) $azureUser->getEmail());
+        if ($email === '') {
+            return null;
+        }
+
+        $user = User::whereNull('entra_oid')
+            ->where('auth_source', 'local')
+            ->whereRaw('lower(email) = ?', [$email])
+            ->first();
+
+        if (! $user) {
+            return null;
+        }
+
+        $user->update([
+            'entra_oid' => $azureUser->getId(),
+            'auth_source' => 'entra',
+            'password' => null,
+            'must_change_password' => false,
+        ]);
+
+        DB::table('user_audits')->insert([
+            'user_id' => $user->id,
+            'field' => 'auth_source',
+            'old_value' => 'local',
+            'new_value' => 'entra',
+            'changed_by' => 'Microsoft sign-in',
+            'created_at' => now(),
+        ]);
+
+        return $user;
     }
 
     /**

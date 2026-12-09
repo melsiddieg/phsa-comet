@@ -152,10 +152,18 @@ After changing it, run `comet up -d`.
 
 1. Set `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` and `ENTRA_TENANT_ID`, then run
    `comet up -d`. The login page then shows **Sign in with Microsoft** as well.
-2. Each team member signs in with Microsoft once. They appear on the Users
-   screen as a new `entra` account **with no roles**. Grant their roles there.
-3. Disable their old local accounts.
-4. Set `AUTH_LOCAL_LOGIN=0` and run `comet up -d`. This turns off every local
+2. Each team member signs in with Microsoft once.
+   - If they already have a local account with the **same email**, COMET
+     turns that account into a Microsoft account. It keeps its roles, its
+     enabled/disabled state and its history, and its local password is
+     removed. Nothing to do on the Users screen. The Source column changes
+     from `local` to `entra`.
+   - Anyone without a local account appears as a new `entra` account **with
+     no roles**. Grant their roles on the Users screen.
+   - If someone's Microsoft email differs from their local-account email,
+     they get a second, empty account. Give it the roles and disable the old
+     local one.
+3. Set `AUTH_LOCAL_LOGIN=0` and run `comet up -d`. This turns off every local
    sign-in, including the break-glass admin. Turn it back on (`1`) only if
    Microsoft sign-in is down and you need emergency access.
 
