@@ -85,7 +85,8 @@ RUN set -eux; \
         libicu-dev libzip-dev libpq-dev curl ca-certificates $PHPIZE_DEPS; \
     apt-get install -y --no-install-recommends nginx supervisor; \
     docker-php-ext-configure intl; \
-    docker-php-ext-install -j"$(nproc)" intl pdo_pgsql pgsql zip opcache pcntl; \
+    # pdo_mysql is only for the one-time legacy import (comet:migrate-legacy).
+    docker-php-ext-install -j"$(nproc)" intl pdo_pgsql pgsql pdo_mysql zip opcache pcntl; \
     curl -fsSL "https://github.com/phpredis/phpredis/archive/refs/tags/${PHPREDIS_VERSION}.tar.gz" \
       -o /tmp/phpredis.tar.gz; \
     mkdir -p /tmp/phpredis; \

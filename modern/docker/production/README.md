@@ -638,8 +638,14 @@ systemctl status comet --no-pager
 ```
 
 The unit assumes the repo is at **`/opt/comet`**. If you cloned elsewhere,
-edit `WorkingDirectory=` before enabling it. To include the TLS overlay, add
-`-f docker/production/compose.caddy.yaml` to the `ExecStart`/`ExecStop` lines.
+edit the `/opt/comet` paths in it before enabling it. It runs the `comet`
+wrapper, so it picks up the same overlay (`COMET_OVERLAY` in
+`.env.production`) as your manual commands; there is nothing extra to add for
+TLS.
+
+Docker itself must also start at boot. Ubuntu's package enables it by
+default; check with `systemctl is-enabled docker`, and if it says `disabled`,
+run `sudo systemctl enable docker`.
 
 Verify it really survives a reboot — do this once, before go-live:
 
@@ -672,6 +678,7 @@ the image). Full list in `.env.production.example`.
 | `LOG_LEVEL` | `warning` | `debug` is noisy and may log sensitive values |
 | `COMET_IMAGE` | `comet:latest` | Point at a registry tag to skip local builds |
 | `VOCAB_DATA_DIR` | `../../../vocab_data` | Host dir with Athena CSVs; relative to `docker/production/` |
+| `MR_DATA_DIR` | `../../../public/mr_data` | Host dir with Cerner MappingReport extracts for the Import screen |
 | `PG_PASSWORD_FILE` | `../../../secrets/pg_app_pw.txt` | Relative to `docker/production/` |
 
 > **Relative paths resolve from the compose file's directory**
@@ -704,9 +711,15 @@ comet up -d          # recreates only what changed
 2. Load it — staged tables plus an atomic swap, so the app stays live:
 
 ```bash
-comet exec app php artisan comet:load-vocab /var/www/vocab_data/<dir> --by="you"
+comet exec app php artisan comet:load-vocab /vocab_data/<dir> --by="you"
 comet exec app php artisan comet:vocab-status --search="hypertension"
 ```
+
+The path is `/vocab_data/...`, **not** `/var/www/vocab_data/...`. The loader
+uses Postgres server-side `COPY`, so Postgres opens the files, and the `db`
+container mounts the directory at `/vocab_data`. The `app` container sees the
+same files at `/var/www/vocab_data`, which is the path the CIHI converters
+below use, because they run in PHP.
 
 Sizing: a full multi-vocabulary load needs **tens of GB** in the `pg_data`
 volume. Check free space first.
@@ -721,17 +734,56 @@ comet exec app php artisan comet:convert-cihi-maps --help
 These emit `*_CUSTOM.csv` files into `vocab_data/`, loaded with the same
 `comet:load-vocab` command.
 
-### Source terms
+### Source terms: migrate from the legacy app (do this first)
 
-From the legacy MySQL database (needs network reachability to it):
+A new COMET database has **no Cerner areas** (sheets). The area definitions —
+names, allowed vocabularies, OMOP domains, attribute columns — come only from
+the legacy database, together with the source terms, the maps and their
+history. So the first data step on a new server is always the legacy import.
 
-```bash
-comet exec app php artisan comet:migrate-legacy --fresh
-comet exec app php artisan comet:verify-parity
-```
+1. **Get a fresh dump of the legacy database.** Freeze mapping in the legacy
+   app first, so nothing changes after the dump. A phpMyAdmin export or
+   `mysqldump --single-transaction shaye067_phsa_db > legacy.sql` both work.
+   Copy it to the server, e.g. `/opt/comet/db/init/legacy.sql` (git-ignored).
+2. **Set the legacy settings in `.env.production`:**
+   ```bash
+   LEGACY_DB_PASSWORD=<any random value>
+   LEGACY_DUMP=../../../db/init/legacy.sql      # relative to docker/production/
+   ```
+   Then run `comet up -d` so the app containers pick up the password. The
+   app caches its config at start, so `comet exec -e ...` does not work here.
+3. **Start a temporary MySQL with the dump** (on the COMET network):
+   ```bash
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production up -d
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production logs -f
+   ```
+   Wait until the log shows `ready for connections` **after** the
+   `running /docker-entrypoint-initdb.d/01-legacy.sql` line. A 50 MB dump takes
+   a minute or two.
+4. **Import and check:**
+   ```bash
+   comet exec app php artisan comet:migrate-legacy
+   comet exec app php artisan comet:verify-parity
+   ```
+   `verify-parity` must report 0 maps only in legacy and 0 only in modern.
+   To repeat the import from scratch, add `--fresh`. It **deletes** all
+   areas, terms, maps, audits and releases in COMET first, so never use it
+   after the team has started mapping in COMET.
+5. **Remove the temporary MySQL and the settings:**
+   ```bash
+   docker compose -f docker/production/compose.legacy.yaml --env-file .env.production down -v
+   ```
+   Delete the `LEGACY_*` lines from `.env.production`, run `comet up -d`,
+   and delete the dump file from the server.
 
-Or import Cerner MappingReport files through the **Import** screen in the UI
-(requires the importer role).
+### Source terms: new Cerner extracts
+
+After the legacy import, refresh an area from a newer Cerner MappingReport
+extract through the **Import** screen (importer role). Put each extract in
+`MR_DATA_DIR` (default `public/mr_data/` at the repo root), named exactly
+after the area, e.g. `Event.txt` for the area *Event*. The Import screen shows
+which areas have a file and whether it is newer than the last import. The
+`queue` container runs the import, so it must be healthy.
 
 ### Precompute mapping candidates
 
@@ -1242,7 +1294,9 @@ docker compose -f docker/production/compose.yaml \
 | `exec format error` | image built for another CPU arch | rebuild on the target arch or use `--platform` |
 | 502 from the reverse proxy | app still booting | `comet logs app`; health has a 30s start period |
 | `SQLSTATE[08006] connection refused` | db not healthy yet | `comet ps`; app waits on the healthcheck |
-| Vocabulary load finds no files | `VOCAB_DATA_DIR` wrong | it is relative to `docker/production/`; verify with `comet exec app ls /var/www/vocab_data` |
+| Vocabulary load finds no files | wrong path, or `VOCAB_DATA_DIR` wrong | pass `/vocab_data/<dir>` (the path inside the **db** container); check with `comet exec db ls /vocab_data` |
+| `comet:migrate-legacy`: cannot reach the legacy database | temporary MySQL not running or still loading, or `LEGACY_DB_PASSWORD` set after `comet up` | see *Source terms: migrate from the legacy app*; run `comet up -d` after editing `.env.production` |
+| Import screen: "No data file found" | extract missing or misnamed | file must be `MR_DATA_DIR/<area name>.txt`; check with `comet exec app ls /var/www/mr_data` |
 | Jobs queue but never run | worker down | `comet ps queue`, `comet logs queue` |
 | Disk full during vocab load | Athena data is large | free space or move the Docker data root |
 | `docker compose` → "is not a docker command" | Compose v2 plugin missing (common on 20.04) | install `docker-compose-plugin`; v1 `docker-compose` will not work |
